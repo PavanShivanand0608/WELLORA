@@ -1,6 +1,6 @@
 export function passwordPolicyIssues(password: string): string[] {
   const issues: string[] = []
-  if (password.length < 12) issues.push('Use at least 12 characters.')
+  if (Array.from(password).length < 7) issues.push('Use at least 7 characters.')
   if (password.length > 72 || Buffer.byteLength(password, 'utf8') > 72) {
     issues.push('Password must fit within 72 UTF-8 bytes.')
   }

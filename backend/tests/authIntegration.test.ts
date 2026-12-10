@@ -7,8 +7,9 @@ import { createApp } from '../app/app.js'
 import { connectToMongo, disconnectFromMongo } from '../app/database/mongo.js'
 import { Meal, Nutrition, RecommendationFeedback, EatingPattern, User, UserSettings } from '../app/models/index.js'
 import { createPasswordResetToken } from '../app/services/authService.js'
+import { hashPassword } from '../app/services/passwordService.js'
 import { verifyPassword } from '../app/services/passwordService.js'
-import { isolatedTestConfig } from './helpers.js'
+import { dropIsolatedMongoDatabase, isolatedTestConfig } from './helpers.js'
 
 const authTestConfig = isolatedTestConfig('auth')
 if (!authTestConfig.mongoDatabase.endsWith('_test')) {
@@ -48,8 +49,8 @@ before(async () => {
 })
 
 after(async () => {
-  if (mongoose.connection.readyState === 1 && mongoose.connection.name === authTestConfig.mongoDatabase && authTestConfig.mongoDatabase.endsWith('_test')) {
-    await mongoose.connection.dropDatabase()
+  if (mongoose.connection.readyState === 1) {
+    await dropIsolatedMongoDatabase(mongoose.connection, authTestConfig.mongoDatabase)
   }
   await disconnectFromMongo()
 })
@@ -73,23 +74,27 @@ test('authentication HTTP integration with the dedicated real MongoDB test datab
     assert.equal(oversizedLoginPassword.status, 400)
     const weakPassword = await client.post('/api/auth/register').set('Origin', origin).set('X-CSRF-Token', csrfToken).send({ ...validRegistration, email: 'weak@example.test', password: 'weak', confirmPassword: 'weak' })
     assert.equal(weakPassword.status, 400)
+    const sevenCharacterPassword = 'Ab1!xyz'
+    const sevenCharacterRegistration = await client.post('/api/auth/register').set('Origin', origin).set('X-CSRF-Token', csrfToken).send({
+      ...validRegistration,
+      email: 'seven.characters@example.test',
+      password: sevenCharacterPassword,
+      confirmPassword: sevenCharacterPassword,
+    })
+    assert.equal(sevenCharacterRegistration.status, 201, 'seven characters meeting the composition policy should be accepted')
+    assert.match(sevenCharacterRegistration.body.message, /sign in/i)
+    assert.equal((sevenCharacterRegistration.headers['set-cookie'] as string[] | undefined)?.some((value) => value.startsWith('wellora_access=')) ?? false, false)
     const mismatch = await client.post('/api/auth/register').set('Origin', origin).set('X-CSRF-Token', csrfToken).send({ ...validRegistration, email: 'mismatch@example.test', confirmPassword: 'different' })
     assert.equal(mismatch.status, 400)
 
     const created = await client.post('/api/auth/register').set('Origin', origin).set('X-CSRF-Token', csrfToken).send({ ...validRegistration, email: ' Phase32.Test.User@Example.Test ' })
     assert.equal(created.status, 201)
-    assert.equal(created.body.user.email, 'phase32.test.user@example.test')
-    assert.equal(created.body.user.fullName, validRegistration.fullName)
-    assert.equal(typeof created.body.user.id, 'string')
-    assert.equal(typeof created.body.user.createdAt, 'string')
-    assert.equal('passwordHash' in created.body.user, false)
-    assert.equal('accessToken' in created.body, false)
+    assert.match(created.body.message, /sign in/i)
     assert.equal(JSON.stringify(created.body).includes(strongPassword), false)
-    const authCookie = (created.headers['set-cookie'] as string[]).find((value) => value.startsWith('wellora_access='))
-    assert.ok(authCookie)
-    assert.match(authCookie, /HttpOnly/i)
-    assert.match(authCookie, /SameSite=Strict/i)
-    assert.doesNotMatch(authCookie, /Secure/i, 'development cookie is not Secure over local HTTP')
+    const registrationCookies = created.headers['set-cookie'] as string[] | undefined
+    assert.equal(registrationCookies?.some((value) => value.startsWith('wellora_access=')) ?? false, false)
+    const beforeSignIn = await client.get('/api/auth/me').set('Origin', origin)
+    assert.equal(beforeSignIn.status, 401, 'registration must not create an authenticated session')
 
     const storedUser = await User.findOne({ email: validRegistration.email }).select('+passwordHash')
     assert.ok(storedUser?.passwordHash)
@@ -122,6 +127,82 @@ test('authentication HTTP integration with the dedicated real MongoDB test datab
     assert.match(current.headers['cache-control'], /no-store/i)
   })
 
+  await t.test('administrator login verifies the MongoDB role before issuing an access cookie', async () => {
+    const adminLoginApp = createApp(authTestConfig)
+    const ordinaryClient = agent(adminLoginApp)
+    const ordinaryLogin = await postJson(ordinaryClient, '/api/auth/login', {
+      email: validRegistration.email,
+      password: strongPassword,
+    })
+    assert.equal(ordinaryLogin.status, 200, 'regular login remains available')
+
+    const deniedAdminLogin = await postJson(ordinaryClient, '/api/auth/admin-login', {
+      email: validRegistration.email,
+      password: strongPassword,
+    })
+    assert.equal(deniedAdminLogin.status, 403)
+    assert.equal(deniedAdminLogin.body.error.code, 'ADMIN_ACCESS_REQUIRED')
+    assert.match(deniedAdminLogin.body.error.message, /not authorized/i)
+    assert.equal((deniedAdminLogin.headers['set-cookie'] as string[] | undefined)?.some((value) => value.startsWith('wellora_access=')) ?? false, false)
+    const ordinaryAdminApi = await ordinaryClient.get('/api/admin/system/health').set('Origin', origin)
+    assert.equal(ordinaryAdminApi.status, 403)
+
+    const invalidAdminClient = agent(adminLoginApp)
+    const invalidCredentials = await postJson(invalidAdminClient, '/api/auth/admin-login', {
+      email: validRegistration.email,
+      password: 'incorrect-password',
+    })
+    assert.equal(invalidCredentials.status, 401)
+    assert.equal(invalidCredentials.body.error.code, 'INVALID_CREDENTIALS')
+    assert.equal(invalidCredentials.body.error.message, 'Email or password is incorrect.')
+    assert.equal((invalidCredentials.headers['set-cookie'] as string[] | undefined)?.some((value) => value.startsWith('wellora_access=')) ?? false, false)
+
+    const adminPassword = 'Wellora-Admin-Test-Strong-2026!'
+    const admin = await User.create({
+      fullName: 'Isolated Admin Test Account',
+      email: 'phase32.admin@example.test',
+      passwordHash: await hashPassword(adminPassword),
+      role: 'admin',
+      isActive: true,
+    })
+    const adminClient = agent(adminLoginApp)
+    const deniedStandardLogin = await postJson(adminClient, '/api/auth/login', {
+      email: 'PHASE32.ADMIN@example.test',
+      password: adminPassword,
+    })
+    assert.equal(deniedStandardLogin.status, 403)
+    assert.equal(deniedStandardLogin.body.error.code, 'USER_ACCESS_REQUIRED')
+    assert.equal((deniedStandardLogin.headers['set-cookie'] as string[] | undefined)?.some((value) => value.startsWith('wellora_access=')) ?? false, false)
+    assert.equal((await adminClient.get('/api/auth/me').set('Origin', origin)).status, 401)
+
+    const adminLogin = await postJson(adminClient, '/api/auth/admin-login', {
+      email: 'PHASE32.ADMIN@example.test',
+      password: adminPassword,
+    })
+    assert.equal(adminLogin.status, 200)
+    assert.equal(adminLogin.body.user.role, 'admin')
+    assert.equal('accessToken' in adminLogin.body, false)
+    const accessCookie = (adminLogin.headers['set-cookie'] as string[] | undefined)?.find((value) => value.startsWith('wellora_access='))
+    assert.ok(accessCookie)
+    assert.match(accessCookie, /HttpOnly/i)
+    assert.match(accessCookie, /SameSite=Strict/i)
+
+    const restored = await adminClient.get('/api/auth/me').set('Origin', origin)
+    assert.equal(restored.status, 200)
+    assert.equal(restored.body.user.id, admin._id.toString())
+    const authorizedAdminApi = await adminClient.get('/api/admin/system/health').set('Origin', origin)
+    assert.equal(authorizedAdminApi.status, 200)
+    const blockedUserPortalApi = await adminClient.get('/api/settings').set('Origin', origin)
+    assert.equal(blockedUserPortalApi.status, 403)
+    assert.equal(blockedUserPortalApi.body.error.code, 'USER_ACCESS_REQUIRED')
+
+    const logout = await postJson(adminClient, '/api/auth/logout', {})
+    assert.equal(logout.status, 200)
+    const afterLogout = await adminClient.get('/api/admin/system/health').set('Origin', origin)
+    assert.equal(afterLogout.status, 401)
+    assert.equal((await adminClient.get('/api/auth/me').set('Origin', origin)).status, 401)
+  })
+
   await t.test('invalid and expired JWT cookies cannot access the current-user endpoint', async () => {
     const invalid = await request(app).get('/api/auth/me').set('Cookie', 'wellora_access=invalid.token.value').set('Origin', origin)
     assert.equal(invalid.status, 401)
@@ -145,10 +226,13 @@ test('authentication HTTP integration with the dedicated real MongoDB test datab
       email: 'phase32.second.user@example.test',
     })
     assert.equal(secondRegistration.status, 201)
-    const firstWithUntrustedQuery = await firstClient.get(`/api/auth/me?userId=${secondRegistration.body.user.id}`).set('Origin', origin)
+    const secondLogin = await postJson(secondClient, '/api/auth/login', { email: 'phase32.second.user@example.test', password: strongPassword })
+    assert.equal(secondLogin.status, 200)
+    assert.notEqual(firstUser.id, secondLogin.body.user.id)
+    const firstWithUntrustedQuery = await firstClient.get(`/api/auth/me?userId=${secondLogin.body.user.id}`).set('Origin', origin)
     assert.equal(firstWithUntrustedQuery.status, 200)
     assert.equal(firstWithUntrustedQuery.body.user.id, firstUser.id)
-    assert.notEqual(firstWithUntrustedQuery.body.user.id, secondRegistration.body.user.id)
+    assert.notEqual(firstWithUntrustedQuery.body.user.id, secondLogin.body.user.id)
   })
 
   await t.test('logout clears the cookie and requires a new login', async () => {
@@ -198,7 +282,7 @@ test('authentication HTTP integration with the dedicated real MongoDB test datab
     const limitedApp = createApp({ ...authTestConfig, authLoginRateLimitMax: 1 })
     const client = agent(limitedApp)
     const first = await postJson(client, '/api/auth/login', { email: validRegistration.email, password: 'wrong' })
-    const second = await postJson(client, '/api/auth/login', { email: validRegistration.email, password: 'wrong' })
+    const second = await postJson(client, '/api/auth/admin-login', { email: validRegistration.email, password: 'wrong' })
     assert.equal(first.status, 401)
     assert.equal(second.status, 429)
     assert.equal(second.body.error.code, 'RATE_LIMITED')

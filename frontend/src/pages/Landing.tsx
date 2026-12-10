@@ -1,284 +1,275 @@
-import { useState, type FormEvent } from 'react'
-import { Eye, EyeOff, LockKeyhole, Mail, Sprout, UserRound } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
-import { ApiRequestError } from '../api/client'
-import { FoodTile } from '../components/FoodTile'
-import { LandingVisual } from '../components/LandingVisual'
-import { Button, IconButton, Input } from '../components/ui'
-import { useAuth } from '../context/AuthContext'
+import { useState } from 'react'
+import {
+  ArrowDown,
+  ArrowRight,
+  BarChart3,
+  Check,
+  ClipboardCheck,
+  HeartPulse,
+  Menu,
+  Scale,
+  Sparkles,
+  Sprout,
+  Target,
+  X,
+} from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { FoodArt } from '../components/FoodArt'
 
-type AuthMode = 'sign-in' | 'register' | 'forgot'
-type FieldName = 'fullName' | 'email' | 'password' | 'confirmPassword'
+const features = [
+  {
+    icon: ClipboardCheck,
+    title: 'Personalized Wellness Assessment',
+    description: 'Start with your own profile, preferences, and goals so your wellness view has useful context.',
+  },
+  {
+    icon: Target,
+    title: 'Lean, Bulk and Maintain Goals',
+    description: 'Choose the direction that fits your aims, with room to review and adjust your preferences.',
+  },
+  {
+    icon: HeartPulse,
+    title: 'Daily Calorie Estimation',
+    description: 'See a transparent estimate based on the information you provide, with assumptions clearly explained.',
+  },
+  {
+    icon: BarChart3,
+    title: 'Nutrition and Macro Tracking',
+    description: 'Organize recorded meals and follow available calorie and macronutrient information over time.',
+  },
+  {
+    icon: Scale,
+    title: 'Weekly Weight Check-ins',
+    description: 'Keep a dated record of your measurements and decide how often you want to check in.',
+  },
+  {
+    icon: BarChart3,
+    title: 'Progress Charts and Analytics',
+    description: 'Explore trends from the records you save, with clear empty states when history is limited.',
+  },
+  {
+    icon: Sparkles,
+    title: 'Personalized Recommendations',
+    description: 'Review practical suggestions grounded in your recorded preferences and available history.',
+  },
+]
 
-interface FormValues {
-  fullName: string
-  email: string
-  password: string
-  confirmPassword: string
-}
+const navItems = [
+  { label: 'Home', href: '#home' },
+  { label: 'Features', href: '#features' },
+  { label: 'How It Works', href: '#how-it-works' },
+  { label: 'About', href: '#about' },
+  { label: 'Contact', href: '#contact' },
+]
 
-type FormErrors = Partial<Record<FieldName, string>>
-
-const emptyForm: FormValues = {
-  fullName: '',
-  email: '',
-  password: '',
-  confirmPassword: '',
-}
+const copyrightYear = new Date().getFullYear()
 
 function Landing() {
-  const navigate = useNavigate()
-  const { login, register, requestPasswordReset } = useAuth()
-  const [mode, setMode] = useState<AuthMode>('sign-in')
-  const [values, setValues] = useState<FormValues>(emptyForm)
-  const [errors, setErrors] = useState<FormErrors>({})
-  const [notice, setNotice] = useState('')
-  const [requestError, setRequestError] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const isRegistration = mode === 'register'
-  const isForgotPassword = mode === 'forgot'
+  const [menuOpen, setMenuOpen] = useState(false)
 
-  function updateField(field: FieldName, value: string) {
-    setValues((current) => ({ ...current, [field]: value }))
-    setErrors((current) => {
-      const next = { ...current }
-      delete next[field]
-      return next
-    })
-    setNotice('')
-    setRequestError('')
-  }
-
-  function setAuthMode(nextMode: AuthMode) {
-    setMode(nextMode)
-    setValues((current) => ({ ...current, fullName: '', password: '', confirmPassword: '' }))
-    setErrors({})
-    setNotice('')
-    setRequestError('')
-    setShowPassword(false)
-  }
-
-  function validate(): boolean {
-    const nextErrors: FormErrors = {}
-
-    if (isRegistration && !values.fullName.trim()) {
-      nextErrors.fullName = 'Enter your full name.'
-    }
-
-    if (!values.email.trim()) {
-      nextErrors.email = 'Enter your email address.'
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
-      nextErrors.email = 'Enter a valid email address.'
-    }
-
-    if (!isForgotPassword && !values.password) {
-      nextErrors.password = 'Enter your password.'
-    } else if (!isForgotPassword && new TextEncoder().encode(values.password).length > 72) {
-      nextErrors.password = 'Password must fit within 72 UTF-8 bytes.'
-    } else if (isRegistration) {
-      const classes = [/[a-z]/.test(values.password), /[A-Z]/.test(values.password), /\d/.test(values.password), /[^A-Za-z0-9]/.test(values.password)].filter(Boolean).length
-      if (values.password.length < 12 || classes < 3 || new TextEncoder().encode(values.password).length > 72) {
-        nextErrors.password = 'Use 12+ characters, at least 3 character types, and no more than 72 bytes.'
-      }
-      if (!values.confirmPassword) nextErrors.confirmPassword = 'Confirm your password.'
-      else if (values.confirmPassword !== values.password) nextErrors.confirmPassword = 'Passwords do not match.'
-    }
-
-    setErrors(nextErrors)
-    return Object.keys(nextErrors).length === 0
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (isSubmitting || !validate()) return
-
-    const submittedMode = mode
-    setIsSubmitting(true)
-    setNotice('')
-    setRequestError('')
-    try {
-      if (submittedMode === 'forgot') {
-        setNotice(await requestPasswordReset(values.email.trim()))
-        setValues((current) => ({ ...current, password: '', confirmPassword: '' }))
-      } else if (submittedMode === 'register') {
-        await register({
-          fullName: values.fullName.trim(),
-          email: values.email.trim(),
-          password: values.password,
-          confirmPassword: values.confirmPassword,
-        })
-        navigate('/dashboard')
-      } else {
-        await login({ email: values.email.trim(), password: values.password })
-        navigate('/dashboard')
-      }
-    } catch (error) {
-      setRequestError(error instanceof ApiRequestError ? error.message : 'Authentication could not be completed. Please try again.')
-    } finally {
-      setIsSubmitting(false)
-    }
+  function closeMenu() {
+    setMenuOpen(false)
   }
 
   return (
-    <main className="flex min-h-screen flex-col bg-panel min-[721px]:grid min-[721px]:grid-cols-[56fr_44fr]">
-      <LandingVisual />
-
-      <section className="order-1 flex min-h-screen min-w-0 flex-col bg-panel px-5 py-7 text-surface sm:py-9 min-[721px]:order-2 min-[1024px]:px-10 min-[1280px]:px-14">
-        <div className="mx-auto flex w-full max-w-[560px] flex-1 flex-col">
-          <header className="flex items-center gap-3">
-            <span className="grid size-9 place-items-center rounded-full bg-accent text-ink">
+    <main className="min-h-screen overflow-hidden bg-screen text-ink">
+      <header className="sticky top-0 z-30 border-b border-line/80 bg-screen/95 backdrop-blur">
+        <div className="mx-auto flex min-h-[76px] max-w-7xl items-center justify-between gap-4 px-5 sm:px-8 lg:px-10">
+          <a aria-label="WELLORA home" className="flex shrink-0 items-center gap-3" href="#home" onClick={closeMenu}>
+            <span className="grid size-10 place-items-center rounded-full bg-accent text-ink shadow-soft">
               <Sprout aria-hidden="true" className="size-5" />
             </span>
-            <span className="text-sm font-bold tracking-[0.2em] text-surface">
-              WELLORA
-            </span>
-          </header>
+            <span className="text-sm font-extrabold tracking-[0.2em]">WELLORA</span>
+          </a>
 
-          <div className="mt-7 sm:mt-9">
-            <h1 className="text-4xl font-semibold leading-[1.08] tracking-[-0.045em] text-surface sm:text-[2.7rem]">
-              {isForgotPassword ? 'A fresh start' : <><span className="block">Your Food,</span><span className="block">Decoded By AI</span></>}
-            </h1>
-            <p className="mt-3 text-sm font-medium text-muted sm:text-base">
-              {isForgotPassword ? 'Email delivery is not configured yet, so no reset email will be sent.' : 'Personal AI nutrition assistant'}
-            </p>
+          <nav aria-label="Main navigation" className="hidden items-center gap-7 lg:flex">
+            {navItems.map((item) => (
+              <a key={item.href} className="text-sm font-medium text-muted transition-colors hover:text-ink" href={item.href}>
+                {item.label}
+              </a>
+            ))}
+          </nav>
+
+          <div className="hidden items-center gap-3 lg:flex">
+            <Link className="rounded-xl px-4 py-3 text-sm font-semibold transition-colors hover:bg-sand" to="/login">Login</Link>
+            <Link className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-panel px-5 text-sm font-semibold text-surface transition hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2" to="/register">
+              Get Started <ArrowRight aria-hidden="true" className="size-4" />
+            </Link>
           </div>
 
-          <form className="mt-6 grid gap-3.5" noValidate onSubmit={handleSubmit}>
-            {isRegistration ? (
-              <Input
-                autoComplete="name"
-                disabled={isSubmitting}
-                error={errors.fullName}
-                label="Full name"
-                leadingIcon={UserRound}
-                name="name"
-                onChange={(event) => updateField('fullName', event.target.value)}
-                placeholder="Your name"
-                required
-                value={values.fullName}
-              />
-            ) : null}
+          <button
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            className="grid size-11 place-items-center rounded-xl border border-line lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            onClick={() => setMenuOpen((open) => !open)}
+            type="button"
+          >
+            {menuOpen ? <X aria-hidden="true" className="size-5" /> : <Menu aria-hidden="true" className="size-5" />}
+          </button>
+        </div>
 
-            <Input
-              autoComplete="email"
-              disabled={isSubmitting}
-              error={errors.email}
-              label="Email"
-              leadingIcon={Mail}
-              name="email"
-              onChange={(event) => updateField('email', event.target.value)}
-              placeholder="you@example.com"
-              required
-              type="email"
-              value={values.email}
-            />
-
-            {!isForgotPassword ? <Input
-              autoComplete={isRegistration ? 'new-password' : 'current-password'}
-              disabled={isSubmitting}
-              error={errors.password}
-              label="Password"
-              leadingIcon={LockKeyhole}
-              name="password"
-              onChange={(event) => updateField('password', event.target.value)}
-              placeholder="Enter your password"
-              required
-              trailingAction={
-                <IconButton
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  buttonSize="lg"
-                  disabled={isSubmitting}
-                  icon={showPassword ? EyeOff : Eye}
-                  onClick={() => setShowPassword((visible) => !visible)}
-                  type="button"
-                  variant="dark"
-                />
-              }
-              type={showPassword ? 'text' : 'password'}
-              value={values.password}
-            /> : null}
-
-            {isRegistration ? <Input
-              autoComplete="new-password"
-              disabled={isSubmitting}
-              error={errors.confirmPassword}
-              label="Confirm password"
-              leadingIcon={LockKeyhole}
-              name="confirmPassword"
-              onChange={(event) => updateField('confirmPassword', event.target.value)}
-              placeholder="Enter your password again"
-              required
-              type={showPassword ? 'text' : 'password'}
-              value={values.confirmPassword}
-            /> : null}
-
-            {requestError ? <p role="alert" className="rounded-tile border border-accent/40 bg-surface/5 px-3 py-2 text-sm text-surface">{requestError}</p> : null}
-
-            {notice ? (
-              <p role="status" className="text-sm text-accent-soft">
-                {notice}
-              </p>
-            ) : null}
-
-            <Button
-              className="mt-1 h-12 w-full"
-              loading={isSubmitting}
-              type="submit"
-              variant="accent"
-            >
-              {isSubmitting ? (isRegistration ? 'Creating account…' : isForgotPassword ? 'Sending request…' : 'Signing in…') : isRegistration ? 'Create account' : isForgotPassword ? 'Request password reset' : 'Sign in'}
-            </Button>
-
-            {!isForgotPassword ? <button
-              className="min-h-10 justify-self-center rounded-tile px-2 text-xs font-semibold text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface focus-visible:ring-offset-2 focus-visible:ring-offset-panel"
-              disabled={isSubmitting}
-              onClick={() => setAuthMode('forgot')}
-              type="button"
-            >Forgot password?</button> : null}
-
-            <div className="flex flex-wrap items-center justify-center gap-x-2 text-center text-sm">
-              <span className="text-muted">
-                {isForgotPassword ? 'Remember your password?' : isRegistration ? 'Already have an account?' : 'New to WELLORA?'}
-              </span>
-              <button
-                className="min-h-12 rounded-tile px-2 font-semibold text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface focus-visible:ring-offset-2 focus-visible:ring-offset-panel"
-                disabled={isSubmitting}
-                onClick={() => setAuthMode(isRegistration || isForgotPassword ? 'sign-in' : 'register')}
-                type="button"
-              >
-                {isRegistration || isForgotPassword ? 'Sign in' : 'Create an account'}
-              </button>
+        {menuOpen ? (
+          <nav aria-label="Mobile navigation" className="border-t border-line bg-screen px-5 py-4 lg:hidden">
+            <div className="mx-auto grid max-w-7xl gap-1">
+              {navItems.map((item) => (
+                <a key={item.href} className="rounded-lg px-3 py-3 text-sm font-medium text-muted hover:bg-cream hover:text-ink" href={item.href} onClick={closeMenu}>
+                  {item.label}
+                </a>
+              ))}
+              <div className="mt-2 grid grid-cols-2 gap-3 border-t border-line pt-4">
+                <Link className="grid min-h-11 place-items-center rounded-xl border border-line px-4 text-sm font-semibold" onClick={closeMenu} to="/login">Login</Link>
+                <Link className="grid min-h-11 place-items-center rounded-xl bg-panel px-4 text-sm font-semibold text-surface" onClick={closeMenu} to="/register">Get Started</Link>
+              </div>
             </div>
-          </form>
+          </nav>
+        ) : null}
+      </header>
 
-          <section aria-labelledby="food-inspiration-title" className="mt-5 sm:mt-6">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <h2
-                id="food-inspiration-title"
-                className="text-xs font-semibold uppercase tracking-[0.15em] text-surface"
-              >
-                A little food inspiration
-              </h2>
-              <span className="text-[10px] font-medium text-muted">WELLORA</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              <FoodTile art="grains" detail="Everyday balance" title="Quinoa bowl" />
-              <FoodTile art="citrus" detail="Bright & fresh" title="Citrus greens" />
-              <FoodTile art="avocado" detail="Simple goodness" title="Avocado plate" />
-            </div>
-          </section>
-
-          <footer className="mt-auto border-t border-surface/10 pt-5 text-center sm:pt-6">
-            <p className="text-sm font-medium text-surface">
-              Personal AI nutrition assistant
+      <section className="relative" id="home">
+        <div className="pointer-events-none absolute -right-32 top-10 size-96 rounded-full bg-accent-soft/60 blur-3xl" />
+        <div className="relative mx-auto grid max-w-7xl items-center gap-12 px-5 pb-16 pt-14 sm:px-8 sm:pb-20 sm:pt-20 lg:grid-cols-[1.02fr_.98fr] lg:gap-8 lg:px-10 lg:pb-24 lg:pt-24">
+          <div className="max-w-2xl">
+            <p className="mb-5 inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-[11px] font-bold uppercase tracking-[0.16em] text-muted shadow-soft">
+              <span className="size-2 rounded-full bg-accent" /> A more thoughtful wellness routine
             </p>
-            <p className="mx-auto mt-2 max-w-[42ch] text-[11px] leading-relaxed text-muted">
-              Not medical advice; patterns are associations, not causes.
+            <h1 className="max-w-[13ch] text-[clamp(2.7rem,7vw,5.6rem)] font-semibold leading-[0.99] tracking-[-0.065em] text-ink">
+              Your Health. Your Goals. Your <span className="text-accent">WELLORA.</span>
+            </h1>
+            <p className="mt-6 max-w-xl text-base leading-7 text-muted sm:text-lg sm:leading-8">
+              Bring your meals, personal goals, and wellness progress into one considered space. WELLORA helps you understand your routines and make informed choices at your own pace.
             </p>
-          </footer>
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+              <Link className="inline-flex min-h-14 items-center justify-center gap-3 rounded-2xl bg-panel px-7 text-sm font-semibold text-surface shadow-soft transition duration-200 hover:-translate-y-0.5 hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2" to="/register">
+                Get Started <ArrowRight aria-hidden="true" className="size-4" />
+              </Link>
+              <a className="inline-flex min-h-14 items-center justify-center gap-3 rounded-2xl border border-line bg-surface px-7 text-sm font-semibold transition duration-200 hover:-translate-y-0.5 hover:border-backdrop focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2" href="#features">
+                Explore Features <ArrowDown aria-hidden="true" className="size-4" />
+              </a>
+            </div>
+            <div className="mt-8 flex flex-wrap gap-x-6 gap-y-3 text-xs font-medium text-muted">
+              <span className="inline-flex items-center gap-2"><Check aria-hidden="true" className="size-4 text-ink" /> Your goals, your pace</span>
+              <span className="inline-flex items-center gap-2"><Check aria-hidden="true" className="size-4 text-ink" /> Estimates explained clearly</span>
+            </div>
+          </div>
+
+          <div aria-label="Illustration of a balanced meal and wellness tracking" className="relative mx-auto w-full max-w-[560px]">
+            <div className="absolute inset-8 rounded-[2.5rem] bg-backdrop/65 rotate-[-5deg]" />
+            <div className="relative overflow-hidden rounded-[2.25rem] border border-white/70 bg-cream p-5 shadow-soft sm:p-8">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted">A steady approach</p>
+                  <p className="mt-1 text-sm font-semibold">Small choices add up</p>
+                </div>
+                <span className="grid size-11 place-items-center rounded-2xl bg-surface text-[#bd6844] shadow-soft"><Sparkles aria-hidden="true" className="size-5" /></span>
+              </div>
+              <div className="relative mt-5 grid min-h-[285px] place-items-center overflow-hidden rounded-[1.75rem] bg-[#e8ded2] sm:min-h-[330px]">
+                <div className="absolute size-64 rounded-full border border-white/50 sm:size-80" />
+                <div className="absolute size-48 rounded-full border border-white/50 sm:size-64" />
+                <div className="absolute right-[12%] top-[12%] size-14 rounded-full bg-accent sm:size-[4.5rem]" />
+                <FoodArt className="relative z-10 w-[75%] max-w-[300px] drop-shadow-[0_16px_18px_rgba(30,30,30,0.12)]" variant="bowl" bowlVariant="rainbow" title="A colorful meal bowl illustration" />
+                <div className="absolute bottom-4 left-4 rounded-2xl border border-white/70 bg-surface/95 px-4 py-3 shadow-soft sm:bottom-6 sm:left-6">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-muted">Your routine</p>
+                  <p className="mt-1 text-xs font-semibold">Built around you</p>
+                </div>
+                <div className="absolute right-4 top-5 rounded-2xl border border-white/70 bg-surface/95 px-4 py-3 shadow-soft sm:right-6 sm:top-7">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-muted">Progress</p>
+                  <p className="mt-1 text-xs font-semibold">One day at a time</p>
+                </div>
+              </div>
+              <p className="mt-4 text-xs leading-5 text-muted">A visual preview of WELLORA’s approach—not personal health data.</p>
+            </div>
+          </div>
         </div>
       </section>
+
+      <section aria-labelledby="features-title" className="bg-cream py-16 sm:py-20 lg:py-24" id="features">
+        <div className="mx-auto max-w-7xl px-5 sm:px-8 lg:px-10">
+          <div className="mx-auto max-w-2xl text-center">
+            <p className="text-xs font-bold uppercase tracking-[0.19em] text-ink">Wellness, in context</p>
+            <h2 className="mt-3 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl" id="features-title">A clearer picture of your everyday</h2>
+            <p className="mt-4 text-sm leading-6 text-muted sm:text-base">Practical tools to help you record, reflect, and make sense of your own wellness journey.</p>
+          </div>
+          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {features.map(({ icon: Icon, title, description }, index) => (
+              <article className={`group rounded-[1.5rem] border border-line bg-surface p-6 shadow-soft transition duration-200 hover:-translate-y-1 hover:shadow-phone ${index === 6 ? 'sm:col-span-2 lg:col-span-1' : ''}`} key={title}>
+              <span className="grid size-12 place-items-center rounded-2xl bg-accent-soft text-ink transition-colors group-hover:bg-accent">
+                  <Icon aria-hidden="true" className="size-5" />
+                </span>
+                <h3 className="mt-5 text-base font-semibold tracking-[-0.02em]">{title}</h3>
+                <p className="mt-2 text-sm leading-6 text-muted">{description}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="py-16 sm:py-20 lg:py-24" id="how-it-works">
+        <div className="mx-auto grid max-w-7xl gap-12 px-5 sm:px-8 lg:grid-cols-[.8fr_1.2fr] lg:items-center lg:gap-20 lg:px-10">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.19em] text-ink">How it works</p>
+            <h2 className="mt-3 max-w-lg text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">A personal starting point, then steady progress.</h2>
+            <p className="mt-4 max-w-lg text-sm leading-7 text-muted sm:text-base">WELLORA brings your own information and recorded habits together, so you can review your progress with useful context.</p>
+            <Link className="mt-7 inline-flex min-h-12 items-center gap-2 rounded-xl bg-panel px-5 text-sm font-semibold text-surface transition hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2" to="/register">Create your account <ArrowRight aria-hidden="true" className="size-4" /></Link>
+          </div>
+          <ol className="grid gap-4 sm:grid-cols-2">
+            {[
+              ['01', 'Create your account', 'Set up a private account to keep your wellness records together.'],
+              ['02', 'Complete your assessment', 'Share the profile details and preferences you want WELLORA to use.'],
+              ['03', 'Review your estimates', 'See personalized targets with their assumptions explained. They are estimates, not medical advice.'],
+              ['04', 'Track and reflect', 'Record meals and check-ins to build a view of your progress over time.'],
+            ].map(([number, title, description]) => (
+              <li className="rounded-[1.5rem] border border-line bg-surface p-6 shadow-soft" key={number}>
+                <span className="text-xs font-bold tracking-[0.15em] text-ink">{number}</span>
+                <h3 className="mt-4 text-base font-semibold">{title}</h3>
+                <p className="mt-2 text-sm leading-6 text-muted">{description}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      <section className="bg-panel py-16 text-surface sm:py-20 lg:py-24" id="about">
+        <div className="mx-auto grid max-w-7xl gap-10 px-5 sm:px-8 lg:grid-cols-[1fr_auto] lg:items-center lg:px-10">
+          <div className="max-w-3xl">
+            <p className="text-xs font-bold uppercase tracking-[0.19em] text-accent">About WELLORA</p>
+            <h2 className="mt-3 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Personal, thoughtful, and grounded in what you record.</h2>
+            <p className="mt-5 text-sm leading-7 text-surface/70 sm:text-base">WELLORA is a nutrition and wellness management project designed to help people organize food, goals, and progress in one place. Calculations are estimates based on the information provided; they do not diagnose conditions or replace guidance from a qualified health professional.</p>
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl border border-surface/15 bg-surface/5 p-4">
+            <span className="grid size-12 shrink-0 place-items-center rounded-full bg-accent text-ink"><Sprout aria-hidden="true" className="size-6" /></span>
+            <div><p className="text-sm font-semibold">Wellness, in context</p><p className="mt-1 text-xs text-surface/65">A little more awareness, each day.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section className="bg-accent-soft/55 py-14 sm:py-16" id="contact">
+        <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-6 px-5 sm:px-8 md:flex-row md:items-center lg:px-10">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-ink">Your next step</p>
+            <h2 className="mt-2 text-2xl font-semibold tracking-[-0.035em] sm:text-3xl">Start with the goals that matter to you.</h2>
+          </div>
+          <Link className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-panel px-6 text-sm font-semibold text-surface transition hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-panel focus-visible:ring-offset-2" to="/register">Get Started <ArrowRight aria-hidden="true" className="size-4" /></Link>
+        </div>
+      </section>
+
+      <footer className="bg-screen">
+        <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 sm:px-8 md:grid-cols-[1fr_auto] lg:px-10">
+          <div className="max-w-md">
+            <a aria-label="WELLORA home" className="flex items-center gap-3" href="#home">
+              <span className="grid size-9 place-items-center rounded-full bg-accent text-ink"><Sprout aria-hidden="true" className="size-5" /></span>
+              <span className="text-xs font-extrabold tracking-[0.2em]">WELLORA</span>
+            </a>
+            <p className="mt-4 text-xs leading-5 text-muted">Personalized nutrition and wellness management. Estimates and educational information are not medical advice.</p>
+          </div>
+          <nav aria-label="Footer navigation" className="flex flex-wrap content-start gap-x-5 gap-y-3 text-xs font-medium text-muted">
+            {navItems.map((item) => <a className="hover:text-ink" href={item.href} key={item.href}>{item.label}</a>)}
+            <Link className="hover:text-ink" to="/login">Login</Link>
+            <Link className="hover:text-ink" to="/register">Register</Link>
+            <Link className="hover:text-ink" to="/admin/login">Administrator login</Link>
+          </nav>
+          <p className="border-t border-line pt-5 text-[11px] text-muted md:col-span-2">© {copyrightYear} WELLORA · Personalized Nutrition &amp; Wellness Management System</p>
+        </div>
+      </footer>
     </main>
   )
 }

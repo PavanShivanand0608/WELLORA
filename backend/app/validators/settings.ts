@@ -27,6 +27,7 @@ const goalsSchema = z.strictObject({
   fatG: optionalGoal(10_000),
   fiberG: optionalGoal(10_000),
   waterGoalMl: z.number().int().min(250).max(10_000).nullable().optional(),
+  waterGoalCustomized: z.boolean().optional(),
   objectives: stringList.optional(),
 }).partial()
 

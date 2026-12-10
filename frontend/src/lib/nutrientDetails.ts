@@ -1,0 +1,43 @@
+import type { PostgresMicronutrientKey } from '../api/postgres'
+
+export const nutrientDetailFields: Array<{ key: PostgresMicronutrientKey; label: string; unit: string }> = [
+  { key: 'vitaminA_ug', label: 'Vitamin A', unit: 'µg' }, { key: 'vitaminB1_mg', label: 'Vitamin B1', unit: 'mg' },
+  { key: 'vitaminB2_mg', label: 'Vitamin B2', unit: 'mg' }, { key: 'vitaminB3_mg', label: 'Vitamin B3', unit: 'mg' },
+  { key: 'vitaminB5_mg', label: 'Vitamin B5', unit: 'mg' }, { key: 'vitaminB6_mg', label: 'Vitamin B6', unit: 'mg' },
+  { key: 'vitaminB7_ug', label: 'Vitamin B7', unit: 'µg' }, { key: 'vitaminB9_ug', label: 'Vitamin B9', unit: 'µg' },
+  { key: 'vitaminB12_ug', label: 'Vitamin B12', unit: 'µg' }, { key: 'vitaminC_mg', label: 'Vitamin C', unit: 'mg' },
+  { key: 'vitaminD_ug', label: 'Vitamin D', unit: 'µg' }, { key: 'vitaminE_mg', label: 'Vitamin E', unit: 'mg' },
+  { key: 'vitaminK_ug', label: 'Vitamin K', unit: 'µg' }, { key: 'calcium_mg', label: 'Calcium', unit: 'mg' },
+  { key: 'iron_mg', label: 'Iron', unit: 'mg' }, { key: 'magnesium_mg', label: 'Magnesium', unit: 'mg' },
+  { key: 'potassium_mg', label: 'Potassium', unit: 'mg' }, { key: 'zinc_mg', label: 'Zinc', unit: 'mg' },
+  { key: 'phosphorus_mg', label: 'Phosphorus', unit: 'mg' }, { key: 'selenium_ug', label: 'Selenium', unit: 'µg' },
+  { key: 'copper_mg', label: 'Copper', unit: 'mg' }, { key: 'manganese_mg', label: 'Manganese', unit: 'mg' },
+  { key: 'cholesterol_mg', label: 'Cholesterol', unit: 'mg' }, { key: 'water_g', label: 'Water', unit: 'g' },
+]
+
+export const nutritionDetailFields: Array<{ key: string; label: string; unit: string }> = [
+  { key: 'calories', label: 'Calories', unit: 'kcal' },
+  { key: 'proteinG', label: 'Protein', unit: 'g' },
+  { key: 'carbsG', label: 'Carbohydrates', unit: 'g' },
+  { key: 'fatG', label: 'Total fat', unit: 'g' },
+  { key: 'saturatedFatG', label: 'Saturated fat', unit: 'g' },
+  { key: 'monounsaturatedFatG', label: 'Monounsaturated fat', unit: 'g' },
+  { key: 'polyunsaturatedFatG', label: 'Polyunsaturated fat', unit: 'g' },
+  { key: 'transFatG', label: 'Trans fat', unit: 'g' },
+  { key: 'fiberG', label: 'Dietary fibre', unit: 'g' },
+  { key: 'sugarG', label: 'Total sugars', unit: 'g' },
+  { key: 'addedSugarsG', label: 'Added sugars', unit: 'g' },
+  { key: 'cholesterol_mg', label: 'Cholesterol', unit: 'mg' },
+  { key: 'sodiumMg', label: 'Sodium', unit: 'mg' },
+  { key: 'potassium_mg', label: 'Potassium', unit: 'mg' },
+  { key: 'calcium_mg', label: 'Calcium', unit: 'mg' },
+  { key: 'iron_mg', label: 'Iron', unit: 'mg' },
+  { key: 'magnesium_mg', label: 'Magnesium', unit: 'mg' },
+  { key: 'zinc_mg', label: 'Zinc', unit: 'mg' },
+  { key: 'vitaminA_ug', label: 'Vitamin A', unit: 'µg' },
+  { key: 'vitaminC_mg', label: 'Vitamin C', unit: 'mg' },
+  { key: 'vitaminD_ug', label: 'Vitamin D', unit: 'µg' },
+  { key: 'vitaminE_mg', label: 'Vitamin E', unit: 'mg' },
+  { key: 'vitaminB12_ug', label: 'Vitamin B12', unit: 'µg' },
+  { key: 'vitaminB9_ug', label: 'Folate', unit: 'µg' },
+]

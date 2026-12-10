@@ -19,6 +19,11 @@ export interface WellnessGoals {
   fatG: number | null
   fiberG?: number | null
   waterGoalMl?: number | null
+  recommendedWaterGoalMl?: number | null
+  waterGoalCustomized?: boolean
+  waterGoalStatus?: 'AVAILABLE' | 'INCOMPLETE'
+  waterGoalGuidance?: string | null
+  waterGoalConservative?: boolean
   objectives: string[]
 }
 

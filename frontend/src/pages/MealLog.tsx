@@ -4,21 +4,23 @@ import {
   ArrowRight,
   CalendarDays,
   Clock3,
-  Plus,
   Search,
   SlidersHorizontal,
   Trash2,
-  Utensils,
   X,
   PencilLine,
 } from 'lucide-react'
 import { FoodArt } from '../components/FoodArt'
 import { ConfirmDeleteDialog } from '../components/meals/ConfirmDeleteDialog'
+import { HybridUnplannedMealLog } from '../components/meals/HybridUnplannedMealLog'
 import { MealFormDialog } from '../components/meals/MealFormDialog'
+import { RelationalMealLog } from '../components/meals/RelationalMealLog'
+import { SmartMealComposer } from '../components/meals/SmartMealComposer'
+import { SmartMealHistory } from '../components/meals/SmartMealHistory'
 import { Badge, Button, Card, IconButton, Input } from '../components/ui'
 import { useMealData } from '../context/MealDataContext'
 import { useSettings } from '../context/SettingsContext'
-import { formatDateKey, getLocalDateKey, getLocalDateTimeBounds, mealDateKey, shiftDateKey } from '../lib/date'
+import { formatDateKey, getDateKeyInTimezone, getDateTimeBoundsInTimezone, mealDateKey, shiftDateKey } from '../lib/date'
 import { useMealList, useMealSummaryForDate } from '../hooks/useMeals'
 import type { MealCategory, MealEntry } from '../types/meal'
 
@@ -29,9 +31,9 @@ const mealCategories: Array<{ value: MealCategory; label: string; singular: stri
   { value: 'SNACK', label: 'Snacks', singular: 'snack' },
 ]
 
-function formatTime(value: string) {
+function formatTime(value: string, timeZone: string) {
   const date = new Date(value)
-  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date)
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone }).format(date)
 }
 
 function formatAmount(value: number | undefined) {
@@ -74,7 +76,7 @@ interface MealRowProps {
   onDelete: (meal: MealEntry) => void
 }
 
-function MealRow({ meal, onEdit, onDelete }: MealRowProps) {
+function MealRow({ meal, timeZone, onEdit, onDelete }: MealRowProps & { timeZone: string }) {
   return (
     <article className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:gap-5">
       <div className="flex min-w-0 items-center gap-3 sm:flex-1">
@@ -89,7 +91,7 @@ function MealRow({ meal, onEdit, onDelete }: MealRowProps) {
             </Badge>
           </div>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-            <span className="inline-flex items-center gap-1"><Clock3 aria-hidden="true" className="size-3.5" />{formatTime(meal.loggedAt)}</span>
+            <span className="inline-flex items-center gap-1"><Clock3 aria-hidden="true" className="size-3.5" />{formatTime(meal.loggedAt, timeZone)}</span>
             <span>{formatAmount(meal.quantity)} {meal.servingUnit}</span>
           </p>
           {meal.notes ? <p className="mt-1 truncate text-xs text-muted">{meal.notes}</p> : null}
@@ -112,11 +114,14 @@ function MealRow({ meal, onEdit, onDelete }: MealRowProps) {
 }
 
 function MealLog() {
-  const today = getLocalDateKey()
   const { addMeal, updateMeal, removeMeal } = useMealData()
   const { settings } = useSettings()
+  const timeZone = settings.applicationPreferences.timezone || 'UTC'
+  const [mountedAt] = useState(() => new Date())
+  const today = getDateKeyInTimezone(mountedAt, timeZone)
   const goals = settings.goals
-  const [selectedDate, setSelectedDate] = useState(today)
+  const [selectedDateValue, setSelectedDateValue] = useState<string | null>(null)
+  const selectedDate = selectedDateValue ?? today
   const [searchQuery, setSearchQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<MealCategory | 'ALL'>('ALL')
   const [editingMeal, setEditingMeal] = useState<MealEntry | null | 'new'>(null)
@@ -125,7 +130,7 @@ function MealLog() {
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [actionError, setActionError] = useState('')
-  const dateBounds = getLocalDateTimeBounds(selectedDate)
+  const dateBounds = getDateTimeBoundsInTimezone(selectedDate, timeZone)
   const listQuery = useMealList({
     ...dateBounds,
     ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
@@ -134,7 +139,7 @@ function MealLog() {
     limit: 25,
     sort: 'asc',
   })
-  const summaryQuery = useMealSummaryForDate(selectedDate)
+  const summaryQuery = useMealSummaryForDate(selectedDate, timeZone)
   const dayMeals = listQuery.data?.meals ?? []
   const mealCount = listQuery.data?.pagination.total ?? 0
   const pageCount = listQuery.data?.pagination.totalPages ?? 0
@@ -147,8 +152,8 @@ function MealLog() {
 
   const hasFilters = Boolean(searchQuery.trim()) || categoryFilter !== 'ALL' || selectedDate !== today
   const shownDateLabel = selectedDate === today
-    ? `Today, ${formatDateKey(selectedDate, { month: 'short', day: 'numeric' })}`
-    : formatDateKey(selectedDate, { month: 'short', day: 'numeric' })
+    ? `Today, ${formatDateKey(selectedDate, { month: 'short', day: 'numeric' }, timeZone)}`
+    : formatDateKey(selectedDate, { month: 'short', day: 'numeric' }, timeZone)
 
   async function saveMeal(updatedMeal: MealEntry) {
     setActionError('')
@@ -160,7 +165,7 @@ function MealLog() {
       } else if (editingMeal) {
         await updateMeal(updatedMeal)
       }
-      setSelectedDate(mealDateKey(updatedMeal.loggedAt))
+      setSelectedDateValue(mealDateKey(updatedMeal.loggedAt, timeZone))
       setPage(1)
       setEditingMeal(null)
     } catch (error) {
@@ -187,7 +192,7 @@ function MealLog() {
   function clearFilters() {
     setSearchQuery('')
     setCategoryFilter('ALL')
-    setSelectedDate(today)
+    setSelectedDateValue(today)
     setPage(1)
   }
 
@@ -195,34 +200,29 @@ function MealLog() {
     <main className="min-w-0 space-y-7 sm:space-y-8">
       <header className="flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
         <div>
-          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.17em] text-muted">Your nutrition journal</p>
-          <h1 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">Meal Log</h1>
-          <p className="mt-2 max-w-xl text-sm leading-6 text-muted sm:text-base">Your daily food journal, thoughtfully organized.</p>
+          <h1 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">Meals</h1>
+          <p className="mt-1 max-w-xl text-sm leading-6 text-muted sm:text-base">Log a meal with a photo, catalog search, or manual entry, then review your daily history.</p>
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="flex min-h-12 items-center justify-between gap-2 rounded-tile border border-line bg-surface px-2 shadow-soft sm:justify-start">
-            <IconButton icon={ArrowLeft} aria-label="Previous day" buttonSize="sm" onClick={() => { setSelectedDate((date) => shiftDateKey(date, -1)); setPage(1) }} />
+            <IconButton icon={ArrowLeft} aria-label="Previous day" buttonSize="sm" onClick={() => { setSelectedDateValue((date) => shiftDateKey(date ?? today, -1)); setPage(1) }} />
             <div className="flex min-w-36 items-center justify-center gap-2 text-sm font-medium text-ink" aria-live="polite">
               <CalendarDays aria-hidden="true" className="size-4 text-muted" />
               <span>{shownDateLabel}</span>
             </div>
-            <IconButton icon={ArrowRight} aria-label="Next day" buttonSize="sm" onClick={() => { setSelectedDate((date) => shiftDateKey(date, 1)); setPage(1) }} />
+            <IconButton icon={ArrowRight} aria-label="Next day" buttonSize="sm" onClick={() => { setSelectedDateValue((date) => shiftDateKey(date ?? today, 1)); setPage(1) }} />
           </div>
-          {selectedDate !== today ? <Button variant="light" onClick={() => { setSelectedDate(today); setPage(1) }}>Today</Button> : null}
-          <Button variant="accent" icon={Plus} onClick={() => setEditingMeal('new')}>Add Meal</Button>
+          {selectedDate !== today ? <Button variant="light" onClick={() => { setSelectedDateValue(today); setPage(1) }}>Today</Button> : null}
         </div>
       </header>
 
-      <Card className="flex items-start gap-3 border border-line bg-cream/70 p-4 shadow-none sm:items-center">
-        <div className="grid size-9 shrink-0 place-items-center rounded-full bg-surface text-muted"><Utensils aria-hidden="true" className="size-4" /></div>
-        <p className="text-sm leading-6 text-muted"><span className="font-semibold text-ink">Your recorded meals.</span> Nutrition values appear only when provided. Goals are preferences you configure and are not medical prescriptions.</p>
-      </Card>
+      <div id="smart-meal-logger" className="scroll-mt-6"><SmartMealComposer selectedDate={selectedDate} onDateChange={(dateKey) => { setSelectedDateValue(dateKey); setPage(1) }} onSaved={(dateKey) => { setSelectedDateValue(dateKey); setPage(1) }} /></div>
 
       {actionError || listQuery.error || summaryQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">{actionError || (listQuery.error instanceof Error ? listQuery.error.message : '') || (summaryQuery.error instanceof Error ? summaryQuery.error.message : 'Meal data could not be loaded.')}</p> : null}
 
       <section aria-labelledby="nutrition-summary-title">
         <div className="mb-4 flex items-end justify-between gap-3">
-          <div><h2 id="nutrition-summary-title" className="text-lg font-semibold text-ink">Daily nutrition</h2><p className="mt-1 text-sm text-muted">A quick view of what you have logged.</p></div>
+          <div><h2 id="nutrition-summary-title" className="text-lg font-semibold text-ink">Daily nutrition</h2></div>
           <Badge variant="neutral">{mealCount} {mealCount === 1 ? 'entry' : 'entries'}</Badge>
         </div>
         <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 lg:grid-cols-4">
@@ -235,7 +235,7 @@ function MealLog() {
 
       <section aria-labelledby="journal-title" className="space-y-4">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <div><h2 id="journal-title" className="text-lg font-semibold text-ink">Your meals</h2><p className="mt-1 text-sm text-muted">Browse entries for {formatDateKey(selectedDate, { month: 'long', day: 'numeric' })}.</p></div>
+          <div><h2 id="journal-title" className="text-lg font-semibold text-ink">Meal history · {formatDateKey(selectedDate, { month: 'long', day: 'numeric' }, timeZone)}</h2></div>
           <div className="grid gap-3 sm:grid-cols-[minmax(14rem,1fr)_12rem_auto] md:w-auto md:min-w-[35rem]">
             <Input label="Search meals" placeholder="Search food name" leadingIcon={Search} type="search" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setPage(1) }} variant="light" className="gap-1.5" inputClassName="py-2" />
             <label className="grid content-start gap-1.5 text-sm font-medium text-ink" htmlFor="category-filter">
@@ -273,7 +273,7 @@ function MealLog() {
                     <div className="flex items-center gap-2.5"><h3 className="font-semibold text-ink">{category.label}</h3><Badge variant="neutral">{categoryMeals.length}</Badge></div>
                     {categoryMeals.length === 0 ? <span className="text-xs text-muted">No {category.singular} logged</span> : null}
                   </div>
-                  {categoryMeals.length > 0 ? <div className="divide-y divide-line">{categoryMeals.map((meal) => <MealRow key={meal.mealId} meal={meal} onEdit={setEditingMeal} onDelete={setDeletingMeal} />)}</div> : null}
+                  {categoryMeals.length > 0 ? <div className="divide-y divide-line">{categoryMeals.map((meal) => <MealRow key={meal.mealId} meal={meal} timeZone={timeZone} onEdit={setEditingMeal} onDelete={setDeletingMeal} />)}</div> : null}
                 </Card>
               )
             })}
@@ -282,7 +282,9 @@ function MealLog() {
         {pageCount > 1 ? <div className="flex items-center justify-between gap-3 rounded-tile border border-line bg-surface p-3 text-sm text-muted"><span>Page {page} of {pageCount}</span><div className="flex gap-2"><Button variant="light" disabled={page <= 1 || listQuery.isFetching} onClick={() => setPage((current) => Math.max(current - 1, 1))}>Previous</Button><Button variant="light" disabled={page >= pageCount || listQuery.isFetching} onClick={() => setPage((current) => Math.min(current + 1, pageCount))}>Next</Button></div></div> : null}
       </section>
 
-      <p className="text-center text-xs text-muted">Meals and nutrition values are saved to your account and shared across your WELLORA views.</p>
+      <RelationalMealLog dateKey={selectedDate} timeZone={timeZone} search={searchQuery} mealType={categoryFilter} />
+      <SmartMealHistory dateKey={selectedDate} timeZone={timeZone} mealType={categoryFilter} search={searchQuery} />
+      <HybridUnplannedMealLog dateKey={selectedDate} timeZone={timeZone} search={searchQuery} mealType={categoryFilter} />
 
       {editingMeal ? <MealFormDialog meal={editingMeal === 'new' ? undefined : editingMeal} selectedDate={selectedDate} onCancel={() => setEditingMeal(null)} onSave={saveMeal} isSaving={isSaving} saveError={actionError} /> : null}
       {deletingMeal ? <ConfirmDeleteDialog mealName={deletingMeal.foodName} onCancel={() => setDeletingMeal(null)} onConfirm={confirmDelete} isDeleting={isDeleting} error={actionError} /> : null}

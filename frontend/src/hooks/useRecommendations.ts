@@ -1,10 +1,14 @@
+import { useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  createRefreshRequestId,
   fetchRecommendations,
   fetchSavedRecommendations,
+  refreshRecommendations,
   saveRecommendation,
   submitRecommendationFeedback,
   unsaveRecommendation,
+  type RecommendationPlan,
 } from '../api/recommendations'
 import { useAuth } from '../context/AuthContext'
 
@@ -18,9 +22,33 @@ export function useRecommendations() {
   const { user } = useAuth()
   return useQuery({
     queryKey: recommendationQueryKeys.plan(user?.id),
-    queryFn: fetchRecommendations,
+    queryFn: () => fetchRecommendations(false),
     enabled: Boolean(user),
     staleTime: 30_000,
+  })
+}
+
+export function useRefreshRecommendations() {
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const inFlightRef = useRef<Promise<RecommendationPlan> | null>(null)
+  return useMutation({
+    mutationFn: async () => {
+      if (inFlightRef.current) return inFlightRef.current
+      const currentPlan = queryClient.getQueryData<RecommendationPlan>(recommendationQueryKeys.plan(user?.id))
+      const previousIds = (currentPlan?.personalized ?? []).map((item) => item.id).slice(0, 50)
+      const request = refreshRecommendations({
+        refreshRequestId: createRefreshRequestId(),
+        previousIds,
+      }).finally(() => {
+        inFlightRef.current = null
+      })
+      inFlightRef.current = request
+      return request
+    },
+    onSuccess: (plan) => {
+      queryClient.setQueryData(recommendationQueryKeys.plan(user?.id), plan)
+    },
   })
 }
 

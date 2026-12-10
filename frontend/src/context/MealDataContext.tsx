@@ -33,7 +33,7 @@ export function MealDataProvider({ children }: { children: ReactNode }) {
   const listQuery = useQuery({
     queryKey: mealQueryKeys.list(user?.id, recentFilters),
     queryFn: () => fetchMeals(recentFilters),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && user?.role !== 'admin',
     staleTime: 15_000,
   })
   const invalidateMealQueries = useCallback(async () => {

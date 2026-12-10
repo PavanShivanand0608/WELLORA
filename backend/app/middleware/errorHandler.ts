@@ -32,8 +32,12 @@ export const errorHandler: ErrorRequestHandler = (error, request, response, next
     : undefined
 
   if (parserError?.type === 'entity.too.large') {
+    const isRecognitionUpload = request.path === '/api/recognition/predict'
     response.status(413).json({
-      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds the 100 KB limit.' },
+      error: {
+        code: isRecognitionUpload ? 'IMAGE_TOO_LARGE' : 'PAYLOAD_TOO_LARGE',
+        message: isRecognitionUpload ? 'Image exceeds the configured upload limit.' : 'Request body exceeds the 100 KB limit.',
+      },
       requestId: request.id,
     })
     return

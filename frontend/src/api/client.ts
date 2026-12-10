@@ -58,16 +58,31 @@ function isUnsafeMethod(method: string | undefined): boolean {
 async function addJsonAndCsrfHeaders(config: InternalAxiosRequestConfig): Promise<InternalAxiosRequestConfig> {
   config.headers.set('Accept', 'application/json')
   if (isUnsafeMethod(config.method)) {
-    config.headers.set('Content-Type', 'application/json')
+    const body = config.data
+    const isBlob = typeof Blob !== 'undefined' && body instanceof Blob
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
+    const isBinary = isBlob || isFormData || body instanceof ArrayBuffer || ArrayBuffer.isView(body)
+    if (!isBinary) config.headers.set('Content-Type', 'application/json')
     config.headers.set('X-CSRF-Token', await initializeCsrf())
   }
   return config
 }
 
+function friendlyFallbackMessage(status: number | undefined): string {
+  if (status === 401) return 'Please sign in again.'
+  if (status === 403) return 'You do not have permission to access this.'
+  if (status === 404) return 'The requested information could not be found.'
+  if (status === 429) return 'Too many requests right now. Please wait a moment and try again.'
+  if (status !== undefined && status >= 500) return 'Something went wrong. Please try again later.'
+  if (status !== undefined) return 'Something went wrong. Please try again.'
+  return 'This service is temporarily unavailable. Please try again.'
+}
+
 function normalizeApiError(error: AxiosError<ApiErrorPayload>): ApiRequestError {
   const payload = error.response?.data?.error
-  return new ApiRequestError(payload?.message ?? (error.response ? 'The API request failed.' : 'The API could not be reached.'), {
-    status: error.response?.status,
+  const status = error.response?.status
+  return new ApiRequestError(payload?.message ?? friendlyFallbackMessage(status), {
+    status,
     code: payload?.code ?? (error.response ? 'API_ERROR' : 'NETWORK_ERROR'),
     details: payload?.details,
   })

@@ -36,8 +36,8 @@ function validate(values: MealFormValues, allowMissingNutrition = false): MealFo
   if (!values.servingUnit.trim()) errors.servingUnit = 'Enter a serving unit.'
 
   const quantity = Number(values.quantity)
-  if (!values.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) {
-    errors.quantity = 'Quantity must be greater than zero.'
+  if (!values.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100_000) {
+    errors.quantity = 'Quantity must be greater than zero and no more than 100,000.'
   }
 
   const numericFields: Array<keyof Pick<MealFormValues, 'calories' | 'proteinG' | 'carbsG' | 'fatG'>> = [
@@ -144,7 +144,7 @@ export function MealFormDialog({ meal, selectedDate, onCancel, onSave, isSaving 
 
         <form className="grid gap-5" noValidate onSubmit={(event) => { event.preventDefault(); if (!isSaving) submit(event) }}>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Input name="foodName" label="Food name" placeholder="e.g. Harvest grain bowl" value={values.foodName} onChange={(event) => update('foodName', event.target.value)} error={errors.foodName} variant="light" autoFocus />
+            <Input name="foodName" label="Food name" placeholder="e.g. Harvest grain bowl" maxLength={180} value={values.foodName} onChange={(event) => update('foodName', event.target.value)} error={errors.foodName} variant="light" autoFocus />
             <div className="grid content-start gap-2">
               <label htmlFor="meal-category" className="text-sm font-medium text-ink">Meal category</label>
               <select id="meal-category" name="mealType" className={cn(selectClassName, errors.mealType && 'border-accent')} value={values.mealType} onChange={(event) => update('mealType', event.target.value as MealCategory | '')} aria-invalid={Boolean(errors.mealType)} aria-describedby={errors.mealType ? 'meal-category-error' : undefined}>
@@ -155,8 +155,8 @@ export function MealFormDialog({ meal, selectedDate, onCancel, onSave, isSaving 
             </div>
             <Input name="date" label="Date" type="date" value={values.date} onChange={(event) => update('date', event.target.value)} error={errors.date} variant="light" />
             <Input name="time" label="Time" type="time" value={values.time} onChange={(event) => update('time', event.target.value)} error={errors.time} variant="light" />
-            <Input name="quantity" label="Quantity" type="number" min="0.01" step="any" value={values.quantity} onChange={(event) => update('quantity', event.target.value)} error={errors.quantity} variant="light" />
-            <Input name="servingUnit" label="Serving unit" placeholder="e.g. bowl, cup, plate" value={values.servingUnit} onChange={(event) => update('servingUnit', event.target.value)} error={errors.servingUnit} variant="light" />
+            <Input name="quantity" label="Quantity" type="number" min="0.01" max="100000" step="any" value={values.quantity} onChange={(event) => update('quantity', event.target.value)} error={errors.quantity} variant="light" />
+            <Input name="servingUnit" label="Serving unit" placeholder="e.g. bowl, cup, plate" maxLength={60} value={values.servingUnit} onChange={(event) => update('servingUnit', event.target.value)} error={errors.servingUnit} variant="light" />
           </div>
 
           <fieldset className="grid w-full min-w-0 gap-3">
@@ -171,7 +171,7 @@ export function MealFormDialog({ meal, selectedDate, onCancel, onSave, isSaving 
 
           <label className="grid gap-2 text-sm font-medium text-ink" htmlFor="meal-notes">
             Notes <span className="font-normal text-muted">(optional)</span>
-            <textarea id="meal-notes" name="notes" rows={3} value={values.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Add a note about this meal" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
+            <textarea id="meal-notes" name="notes" rows={3} maxLength={2000} value={values.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Add a note about this meal" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
           </label>
 
           {saveError ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/60 p-3 text-sm text-ink">{saveError}</p> : null}

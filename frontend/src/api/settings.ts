@@ -15,7 +15,16 @@ function toApiSettings(settings: UserSettings) {
       weightKg: profile.weightKg,
       activityLevel: profile.activityLevel ?? null,
     },
-    goals,
+    goals: {
+      calories: goals.calories,
+      proteinG: goals.proteinG,
+      carbsG: goals.carbsG,
+      fatG: goals.fatG,
+      ...(goals.fiberG !== undefined ? { fiberG: goals.fiberG } : {}),
+      ...(goals.waterGoalMl !== undefined ? { waterGoalMl: goals.waterGoalMl } : {}),
+      ...(goals.waterGoalCustomized !== undefined ? { waterGoalCustomized: goals.waterGoalCustomized } : {}),
+      objectives: goals.objectives,
+    },
     foodPreferences: {
       ...foodPreferences,
       foodStyle: styleToApi[foodPreferences.foodStyle],

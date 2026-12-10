@@ -26,15 +26,20 @@ import {
 } from 'recharts'
 import { Link } from 'react-router-dom'
 import { Card } from '../components/ui'
+import { HungerPatternRecords } from '../components/health/HungerPatternRecords'
 import { formatDateKey, getDateKeyInTimezone, shiftDateKey } from '../lib/date'
 import { usePatternAnalytics } from '../hooks/useAnalytics'
 import { useSettings } from '../context/SettingsContext'
 import {
   eatingCueOptions,
-  generatePatternInsights,
   type CountItem,
   type PatternRange,
 } from '../lib/patternAnalytics'
+import {
+  computeWeekdayVsWeekend,
+  generatePatternInsights,
+  generatePatternRecommendations,
+} from '../lib/patternInsights'
 
 const chartColors = ['#FF9F70', '#D6CBC2', '#2A2A2A', '#E6E0D6', '#8A8580', '#FFE3D3', '#F4F0E9', '#1E1E1E']
 const tooltipStyle = {
@@ -53,6 +58,19 @@ const rangeOptions: Array<{ value: PatternRange; label: string }> = [
 
 function formatRange(start: string, end: string, timezone: string) {
   return `${formatDateKey(start, { month: 'short', day: 'numeric' }, timezone)} – ${formatDateKey(end, { month: 'short', day: 'numeric', year: 'numeric' }, timezone)}`
+}
+
+function validatePatternDateRange(start: string, end: string, today: string): string | null {
+  if (!start || !end) return 'Choose both a start date and an end date.'
+  const startMs = Date.parse(`${start}T00:00:00.000Z`)
+  const endMs = Date.parse(`${end}T00:00:00.000Z`)
+  const isValidDateKey = (value: string, timestamp: number) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value
+  if (!isValidDateKey(start, startMs) || !isValidDateKey(end, endMs)) return 'Choose valid calendar dates.'
+  if (start > end) return 'Start date must be on or before the end date.'
+  if (end > today) return 'End date cannot be in the future.'
+  if (endMs - startMs > 366 * 24 * 60 * 60 * 1000) return 'Choose a date range of 366 days or less.'
+  return null
 }
 
 function periodChange(current: number, previous: number) {
@@ -149,12 +167,15 @@ function Patterns() {
   const [customEndOverride, setCustomEndOverride] = useState<string | null>(null)
   const customStart = customStartOverride ?? shiftDateKey(today, -6)
   const customEnd = customEndOverride ?? today
+  const dateRangeError = customRange ? validatePatternDateRange(customStart, customEnd, today) : null
   const params = customRange
     ? { startDate: customStart, endDate: customEnd, timezone }
     : { range, timezone }
-  const analyticsQuery = usePatternAnalytics(params, !settingsLoading)
+  const analyticsQuery = usePatternAnalytics(params, !settingsLoading && !dateRangeError)
   const analytics = analyticsQuery.data
   const insights = useMemo(() => analytics ? generatePatternInsights(analytics) : [], [analytics])
+  const recommendations = useMemo(() => analytics ? generatePatternRecommendations(analytics) : [], [analytics])
+  const weekdayWeekend = useMemo(() => computeWeekdayVsWeekend(analytics?.dailyTrend), [analytics?.dailyTrend])
   const displayStart = analytics?.startDate ?? (customRange ? customStart : shiftDateKey(today, -(range - 1)))
   const displayEnd = analytics?.endDate ?? (customRange ? customEnd : today)
   const dateDescription = formatRange(displayStart, displayEnd, timezone)
@@ -187,9 +208,10 @@ function Patterns() {
         </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="sr-only" htmlFor="patterns-start-date">Custom start date</label>
-          <input id="patterns-start-date" aria-label="Custom start date" type="date" value={customStart} max={customEnd} onChange={(event) => { setCustomStartOverride(event.target.value); setCustomRange(true) }} className="min-h-10 min-w-0 rounded-xl border border-line bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+          <input id="patterns-start-date" aria-label="Custom start date" type="date" value={customStart} max={customEnd} aria-invalid={Boolean(dateRangeError)} aria-describedby={dateRangeError ? 'patterns-range-error' : undefined} onChange={(event) => { setCustomStartOverride(event.target.value); setCustomRange(true) }} className={`min-h-10 min-w-0 rounded-xl border bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${dateRangeError ? 'border-accent' : 'border-line'}`} />
           <label className="sr-only" htmlFor="patterns-end-date">Custom end date</label>
-          <input id="patterns-end-date" aria-label="Custom end date" type="date" value={customEnd} min={customStart} max={today} onChange={(event) => { setCustomEndOverride(event.target.value); setCustomRange(true) }} className="min-h-10 min-w-0 rounded-xl border border-line bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+          <input id="patterns-end-date" aria-label="Custom end date" type="date" value={customEnd} min={customStart} max={today} aria-invalid={Boolean(dateRangeError)} aria-describedby={dateRangeError ? 'patterns-range-error' : undefined} onChange={(event) => { setCustomEndOverride(event.target.value); setCustomRange(true) }} className={`min-h-10 min-w-0 rounded-xl border bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${dateRangeError ? 'border-accent' : 'border-line'}`} />
+          {dateRangeError ? <p id="patterns-range-error" role="alert" className="col-span-2 text-xs text-panel">{dateRangeError}</p> : null}
         </div>
       </div>
     </header>
@@ -199,8 +221,10 @@ function Patterns() {
     return (
       <main className="min-w-0 space-y-6 sm:space-y-8">
         {header}
-        {settingsLoading || analyticsQuery.isLoading ? <Card role="status" className="p-6 text-sm text-muted">Loading your saved eating patterns…</Card> : null}
-        {analyticsQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">{analyticsQuery.error.message}</p> : null}
+        {dateRangeError ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">{dateRangeError}</p> : null}
+        {!dateRangeError && (settingsLoading || analyticsQuery.isLoading) ? <Card role="status" className="p-6 text-sm text-muted">Loading your saved eating patterns…</Card> : null}
+        {!dateRangeError && analyticsQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">{analyticsQuery.error.message}</p> : null}
+        {!dateRangeError ? <HungerPatternRecords startDate={displayStart} endDate={displayEnd} /> : null}
       </main>
     )
   }
@@ -226,16 +250,11 @@ function Patterns() {
       {analyticsQuery.isFetching ? <p role="status" className="text-xs text-muted">Updating this period’s analytics…</p> : null}
       {analyticsQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">{analyticsQuery.error.message}</p> : null}
 
-      <div className="flex items-start gap-2 rounded-tile border border-line bg-surface px-4 py-3 text-xs leading-5 text-muted">
-        <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        <p>Based on saved meals from {dateDescription}. Results are aggregated from your authenticated account; optional details that were not recorded are excluded.</p>
-      </div>
-
       <section aria-label="Period summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard icon={Utensils} label="Meals recorded" value={String(analytics.mealCount)} detail={periodChange(analytics.mealCount, analytics.previousMealCount)} />
         <SummaryCard icon={Sparkles} label="Unplanned meals" value={String(analytics.unplannedCount)} detail={periodChange(analytics.unplannedCount, analytics.previousUnplannedCount)} />
         <SummaryCard icon={Activity} label="Entries with a cue" value={String(analytics.cueTaggedCount)} detail={periodChange(analytics.cueTaggedCount, analytics.previousCueTaggedCount)} />
-        <SummaryCard icon={HeartHandshake} label="Average hunger" value={analytics.averageHunger === null ? '—' : `${analytics.averageHunger.toFixed(1)} / 5`} detail={analytics.hungerCount ? `${analytics.hungerCount} recorded check-ins` : 'No hunger levels recorded'} />
+        <SummaryCard icon={HeartHandshake} label="Average hunger" value={analytics.averageHunger === null ? 'Not recorded' : `${analytics.averageHunger.toFixed(1)} / 5`} detail={analytics.hungerCount ? `${analytics.hungerCount} recorded check-ins` : 'No hunger levels recorded'} />
       </section>
 
       {!hasData ? (
@@ -246,7 +265,7 @@ function Patterns() {
             <p className="mt-2 text-sm leading-6 text-muted">
               {`There are no meal entries between ${dateDescription}. Choose a longer range or add an entry to begin seeing your own recorded patterns.`}
             </p>
-            <Link to="/quick-log" className="mt-5 inline-flex min-h-11 items-center justify-center rounded-tile bg-panel px-5 text-sm font-semibold text-surface transition-colors hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2">
+            <Link to="/meals" className="mt-5 inline-flex min-h-11 items-center justify-center rounded-tile bg-panel px-5 text-sm font-semibold text-surface transition-colors hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2">
               Log a meal
             </Link>
           </div>
@@ -276,9 +295,6 @@ function Patterns() {
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
-            <p className="mt-3 rounded-tile bg-screen px-3 py-2.5 text-xs leading-5 text-muted">
-              {analytics.mealCount} meals recorded, including {analytics.unplannedCount} unplanned. {analytics.cueTaggedCount} entries include a cue and {analytics.hungerCount} include a hunger level. This summarizes recorded information only.
-            </p>
           </Card>
 
           <section aria-label="Eating cue and hunger analyses" className="grid min-w-0 gap-5 xl:grid-cols-2">
@@ -376,10 +392,25 @@ function Patterns() {
                 </div>
                 {analytics.unplannedCount ? <DistributionRows items={analytics.unplannedDaypartDistribution} showPercentage /> : <p className="mt-3 text-xs text-muted">No unplanned entries in this period.</p>}
               </div>
+              <div className="mt-4 rounded-tile bg-screen p-4">
+                <h3 className="text-sm font-semibold text-ink">Weekday vs weekend frequency</h3>
+                <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg bg-surface p-3">
+                    <p className="text-muted">Weekdays ({weekdayWeekend.weekdayDays} days)</p>
+                    <p className="mt-1 text-base font-semibold text-ink">{weekdayWeekend.weekdayMeals} meals</p>
+                    <p className="text-[11px] text-muted">{weekdayWeekend.weekdayAvg ?? 0} meals/day avg</p>
+                  </div>
+                  <div className="rounded-lg bg-surface p-3">
+                    <p className="text-muted">Weekends ({weekdayWeekend.weekendDays} days)</p>
+                    <p className="mt-1 text-base font-semibold text-ink">{weekdayWeekend.weekendMeals} meals</p>
+                    <p className="text-[11px] text-muted">{weekdayWeekend.weekendAvg ?? 0} meals/day avg</p>
+                  </div>
+                </div>
+              </div>
             </Card>
 
             <Card className="min-w-0 p-4 sm:p-6">
-              <SectionHeading icon={HeartHandshake} title="Mood & eating behaviour" description="Mood labels and eating cues recorded together. These are associations, not cause-and-effect claims." />
+              <SectionHeading icon={HeartHandshake} title="Mood &amp; eating" description="Moods and eating cues recorded around meals." />
               {hasMoodData ? (
                 <>
                   <div role="img" aria-label="Grouped bar chart showing recorded mood labels before and after meals" className="mt-4 h-[240px] min-w-0 w-full">
@@ -416,9 +447,9 @@ function Patterns() {
           <Card className="p-4 sm:p-6">
             <div className="flex items-start gap-3">
               <span className="grid size-10 shrink-0 place-items-center rounded-tile bg-accent-soft text-ink"><Sparkles aria-hidden="true" className="size-5" /></span>
-              <div><h2 className="font-semibold text-ink">Thoughtful observations</h2><p className="mt-1 text-xs leading-5 text-muted">Generated from entries in the selected period. They describe recorded associations only.</p></div>
+              <div><h2 className="font-semibold text-ink">Key observations</h2><p className="mt-1 text-xs leading-5 text-muted">Highlights from your entries in this date range.</p></div>
             </div>
-            <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {insights.map((insight, index) => (
                 <article key={insight.title} className="rounded-tile border border-line bg-screen p-4">
                   <span className="grid size-8 place-items-center rounded-full bg-surface text-muted">{index === 0 ? <Sparkles aria-hidden="true" className="size-4" /> : index === 1 ? <Clock3 aria-hidden="true" className="size-4" /> : <Activity aria-hidden="true" className="size-4" />}</span>
@@ -427,6 +458,17 @@ function Patterns() {
                 </article>
               ))}
             </div>
+            <div className="mt-5 border-t border-line pt-4">
+              <h3 className="text-sm font-semibold text-ink">Gentle suggestions</h3>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                {recommendations.map((rec) => (
+                  <div key={rec.title} className="rounded-tile bg-cream/60 p-3.5">
+                    <p className="text-xs font-semibold text-ink">{rec.title}</p>
+                    <p className="mt-1 text-xs leading-5 text-muted">{rec.description}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
           </Card>
         </>
       ) : (
@@ -434,6 +476,8 @@ function Patterns() {
           <div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-tile bg-accent-soft text-ink"><Sparkles aria-hidden="true" className="size-5" /></span><div><h2 className="font-semibold text-ink">Thoughtful observations</h2><p className="mt-1 text-xs leading-5 text-muted">{insights[0]?.description}</p></div></div>
         </Card>
       )}
+
+      <HungerPatternRecords startDate={displayStart} endDate={displayEnd} />
 
     </main>
   )

@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 import { createApp } from '../app/app.js'
 import { connectToMongo, disconnectFromMongo } from '../app/database/mongo.js'
 import { Meal, Nutrition, User, UserSettings } from '../app/models/index.js'
-import { isolatedTestConfig } from './helpers.js'
+import { dropIsolatedMongoDatabase, isolatedTestConfig } from './helpers.js'
 
 const analyticsConfig = isolatedTestConfig('analytics')
 if (!analyticsConfig.mongoDatabase.endsWith('_test')) throw new Error('Analytics integration tests require a dedicated *_test database.')
@@ -26,7 +26,10 @@ async function register(client: SuperAgentTest, email: string, fullName: string)
   const response = await client.post('/api/auth/register').set('Origin', origin).set('X-CSRF-Token', token)
     .send({ fullName, email, password, confirmPassword: password })
   assert.equal(response.status, 201)
-  return response.body.user as { id: string }
+  const loginToken = await csrf(client)
+  const login = await client.post('/api/auth/login').set('Origin', origin).set('X-CSRF-Token', loginToken).send({ email, password })
+  assert.equal(login.status, 200)
+  return login.body.user as { id: string }
 }
 
 async function createMeal(client: SuperAgentTest, overrides: Record<string, unknown> = {}) {
@@ -46,8 +49,8 @@ before(async () => {
 })
 
 after(async () => {
-  if (mongoose.connection.readyState === 1 && mongoose.connection.name === analyticsConfig.mongoDatabase) {
-    await mongoose.connection.dropDatabase()
+  if (mongoose.connection.readyState === 1) {
+    await dropIsolatedMongoDatabase(mongoose.connection, analyticsConfig.mongoDatabase)
   }
   await disconnectFromMongo()
 })

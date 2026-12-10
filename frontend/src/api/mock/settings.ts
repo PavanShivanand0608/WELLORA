@@ -45,5 +45,6 @@ export function copyUserSettings(settings: UserSettings): UserSettings {
       favouriteCategories: [...settings.foodPreferences.favouriteCategories],
     },
     applicationPreferences: { ...settings.applicationPreferences },
+    ...(settings.dataSources ? { dataSources: { ...settings.dataSources } } : {}),
   }
 }

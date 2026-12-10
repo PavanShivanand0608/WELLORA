@@ -7,6 +7,7 @@ const goalsSchema = new Schema({
   fatG: { type: Number, min: 1 },
   fiberG: { type: Number, min: 1 },
   waterGoalMl: { type: Number, min: 250, max: 10000 },
+  waterGoalCustomized: { type: Boolean, default: false },
   objectives: { type: [String], default: [] },
 }, { _id: false })
 

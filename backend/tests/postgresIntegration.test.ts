@@ -19,6 +19,7 @@ import { processMealSyncEvent, startUnplannedMealOutboxWorker } from '../app/ser
 import { processSmartMealGroupOutbox } from '../app/services/smartMealGroupOutboxService.js'
 import { SmartMealSupplement } from '../app/models/SmartMealSupplement.js'
 import { reconcileUnplannedMealState } from '../app/services/unplannedMealReconciliationService.js'
+import { deleteRelationalUserByMongoIdentity } from '../app/repositories/postgres/usersRepository.js'
 
 const testKeys = [
   'POSTGRES_TEST_HOST',
@@ -144,7 +145,7 @@ if (partiallyConfigured) {
     assert.deepEqual(preexisting.rows, [], 'Test database public schema must be empty; refusing to touch existing objects or user data.')
 
     const firstStatus = await getMigrationStatus(pool, migrationsDirectory)
-    assert.equal(firstStatus.migrations.length, 12)
+    assert.equal(firstStatus.migrations.length, 13)
     assert.ok(firstStatus.migrations.every((migration) => migration.state === 'pending'))
 
     const applied = await applyPendingMigrations(pool, migrationsDirectory)
@@ -155,9 +156,37 @@ if (partiallyConfigured) {
       '005_hybrid_unplanned_outbox', '006_nutrition_detail_and_height_snapshots',
       '007_recalculate_nutrient_alerts', '008_water_intake_logs', '009_meal_plan_entries',
       '010_health_onboarding_and_weight_checkins',
-      '011_smart_meal_logger', '012_smart_meal_group_lifecycle',
+      '011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables',
     ])
     assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), [], 'Repeated up must be idempotent.')
+
+    // Verify Migration 013 retired the 3 unused tables (19 tables remaining) and rolls back cleanly to restore them.
+    for (const retiredTable of ['recommendations', 'health_onboarding_completions', 'weight_checkin_requests']) {
+      const reg = await pool.query<{ name: string | null }>('SELECT to_regclass($1)::text AS name', [`public.${retiredTable}`])
+      assert.equal(reg.rows[0]?.name, null, `Migration 013 must drop public.${retiredTable}`)
+    }
+    const tablesAfter013 = await pool.query<{ n: number }>(`
+      SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+    `)
+    assert.equal(tablesAfter013.rows[0]?.n, 19)
+
+    assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '013_retire_unused_tables')
+    for (const restoredTable of ['recommendations', 'health_onboarding_completions', 'weight_checkin_requests']) {
+      const reg = await pool.query<{ name: string | null }>('SELECT to_regclass($1)::text AS name', [`public.${restoredTable}`])
+      assert.equal(reg.rows[0]?.name, restoredTable, `Migration 013 rollback must restore public.${restoredTable}`)
+    }
+    const restoredIndexes = await pool.query<{ indexname: string }>(`
+      SELECT indexname FROM pg_indexes WHERE schemaname = 'public'
+    `)
+    for (const restoredIndex of [
+      'recommendations_user_created_at_idx',
+      'recommendations_pattern_idx',
+      'weight_checkin_requests_one_checkin_per_due_period_idx',
+      'weight_checkin_requests_one_skip_per_local_day_idx',
+      'weight_checkin_requests_user_created_idx',
+    ]) {
+      assert.ok(restoredIndexes.rows.some((row) => row.indexname === restoredIndex), `Migration 013 rollback must restore index ${restoredIndex}`)
+    }
 
     // Exercise migration 010's conservative rollback guard and the database
     // uniqueness guarantees using only synthetic rows in this isolated DB.
@@ -221,18 +250,27 @@ if (partiallyConfigured) {
 
       assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '012_smart_meal_group_lifecycle', 'Migration 012 must roll back cleanly before Smart Meal lifecycle activity exists.')
       assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger', 'Migration 011 must roll back cleanly when no Smart Meal records exist.')
-      assert.equal((await getMigrationStatus(pool, migrationsDirectory)).migrations.at(-1)?.state, 'pending')
-      assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), ['011_smart_meal_logger', '012_smart_meal_group_lifecycle'], 'Migrations 011 and 012 must reapply cleanly.')
-      assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '012_smart_meal_group_lifecycle')
-      assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger')
+      assert.equal((await getMigrationStatus(pool, migrationsDirectory)).migrations.find((entry) => entry.name.startsWith('012_'))?.state, 'pending')
+      // Migration 013 refuses to drop candidate tables while health_onboarding_completions holds a row;
+      // verify that refusal first, then clear the temporary row to verify 011/012/013 reapply cleanly.
+      await assert.rejects(
+        applyPendingMigrations(pool, migrationsDirectory),
+        /Migration 013 cannot retire candidate tables while rows exist/,
+      )
       await assert.rejects(
         rollbackLastMigration(pool, migrationsDirectory),
         /Refusing to roll back migration 010/,
         'Rollback must refuse to discard an accepted onboarding snapshot or goal history.',
       )
       assert.equal((await getMigrationStatus(pool, migrationsDirectory)).migrations.find((entry) => entry.name.startsWith('010_'))?.state, 'applied')
-      assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), ['011_smart_meal_logger', '012_smart_meal_group_lifecycle'])
-      assert.equal((await pool.query('SELECT 1 FROM public.health_onboarding_completions WHERE user_id = $1', [fixtureUserId])).rowCount, 1)
+      await pool.query('DELETE FROM public.health_onboarding_completions WHERE user_id = $1', [fixtureUserId])
+      assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), ['011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables'])
+      assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '013_retire_unused_tables')
+      await pool.query(`
+        INSERT INTO public.health_onboarding_completions
+          (user_id, idempotency_key, payload_sha256, assessment_version, baseline_metric_id, estimated_goal_id)
+        VALUES ($1, $2, $3, 'assessment-v1', $4, $5)
+      `, [fixtureUserId, onboardingIdempotencyKey, 'a'.repeat(64), baselineId, goalId])
 
       // Exercise migration 011's owner/idempotency links and NULL-vs-zero
       // nutrition behavior with synthetic records in this dedicated database.
@@ -395,8 +433,8 @@ if (partiallyConfigured) {
     await pool.query('DELETE FROM public.food_items WHERE food_id = $1', [unknownFoodForRollback.rows[0]!.food_id])
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '010_health_onboarding_and_weight_checkins')
-    assert.equal((await getMigrationStatus(pool, migrationsDirectory)).migrations.at(-1)?.state, 'pending')
-    assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), ['010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle'])
+    assert.equal((await getMigrationStatus(pool, migrationsDirectory)).migrations.find((entry) => entry.name.startsWith('010_'))?.state, 'pending')
+    assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), ['010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables'])
 
     const tableRows = await pool.query<{ table_name: string }>(`
       SELECT table_name FROM information_schema.tables
@@ -404,11 +442,12 @@ if (partiallyConfigured) {
       ORDER BY table_name
     `)
     const expectedTables = [
-      'body_metrics', 'exercise_logs', 'food_items', 'health_goals', 'health_onboarding_completions', 'hunger_patterns',
+      'body_metrics', 'exercise_logs', 'food_items', 'health_goals', 'hunger_patterns',
       'meal_group_items', 'meal_group_mutation_requests', 'meal_group_sync_outbox', 'meal_groups', 'meal_logs', 'meal_nutrition_analysis_requests', 'meal_nutrition_snapshots', 'meal_plan_entries', 'meal_sync_outbox', 'meal_write_requests',
-      'nutrient_alerts', 'recommendations', 'users',
-      'water_intake_logs', 'weight_checkin_requests', 'wellora_schema_migrations',
+      'nutrient_alerts', 'users',
+      'water_intake_logs', 'wellora_schema_migrations',
     ]
+    assert.equal(expectedTables.length, 19)
     assert.deepEqual(tableRows.rows.map((row) => row.table_name), expectedTables)
 
     const indexes = await pool.query<{ indexname: string }>(`
@@ -424,8 +463,7 @@ if (partiallyConfigured) {
       'nutrient_alerts_user_created_at_idx',
       'nutrient_alerts_lookup_idx',
       'hunger_patterns_user_week_idx',
-      'recommendations_user_created_at_idx',
-      'recommendations_pattern_idx', 'food_items_owner_name_idx',
+      'food_items_owner_name_idx',
       'meal_logs_public_id_key', 'meal_logs_hybrid_sync_lookup_idx', 'food_items_public_id_key',
       'meal_write_requests_expiry_idx', 'meal_sync_outbox_claim_idx', 'meal_sync_outbox_event_lookup_idx',
       'nutrient_alerts_one_active_calculation_idx',
@@ -433,8 +471,6 @@ if (partiallyConfigured) {
       'health_goals_user_active_start_idx', 'body_metrics_one_onboarding_baseline_idx',
       'health_goals_user_creation_idempotency_key_idx',
       'body_metrics_one_checkin_per_due_period_idx', 'body_metrics_user_saved_at_idx',
-      'weight_checkin_requests_one_checkin_per_due_period_idx',
-      'weight_checkin_requests_one_skip_per_local_day_idx', 'weight_checkin_requests_user_created_idx',
       'meal_groups_user_logged_at_idx', 'meal_nutrition_analysis_user_status_idx',
       'meal_groups_user_active_logged_at_idx', 'meal_group_mutation_group_idx',
       'meal_group_sync_outbox_claim_idx', 'meal_group_sync_outbox_group_idx',
@@ -454,9 +490,9 @@ if (partiallyConfigured) {
     `)
     for (const expected of [
       'users', 'health_goals', 'food_items', 'meal_logs', 'exercise_logs',
-      'body_metrics', 'nutrient_alerts', 'hunger_patterns', 'recommendations', 'meal_nutrition_snapshots',
+      'body_metrics', 'nutrient_alerts', 'hunger_patterns', 'meal_nutrition_snapshots',
       'meal_write_requests', 'meal_sync_outbox',
-      'water_intake_logs', 'meal_plan_entries', 'health_onboarding_completions', 'weight_checkin_requests',
+      'water_intake_logs', 'meal_plan_entries',
       'meal_groups', 'meal_nutrition_analysis_requests', 'meal_group_items',
       'meal_group_mutation_requests', 'meal_group_sync_outbox',
     ]) {
@@ -476,15 +512,10 @@ if (partiallyConfigured) {
       'body_metrics_user_id_fkey',
       'nutrient_alerts_user_id_fkey',
       'hunger_patterns_user_id_fkey',
-      'recommendations_user_id_fkey',
-      'recommendations_pattern_id_fkey',
-      'recommendations_suggested_food_id_fkey', 'meal_write_requests_user_id_fkey', 'meal_sync_outbox_user_id_fkey',
+      'meal_write_requests_user_id_fkey', 'meal_sync_outbox_user_id_fkey',
       'meal_nutrition_snapshots_meal_id_fkey',
       'food_items_owner_user_id_fkey',
       'water_intake_logs_user_id_fkey', 'meal_plan_entries_user_id_fkey',
-      'health_onboarding_completions_user_id_fkey', 'health_onboarding_completions_baseline_metric_id_fkey',
-      'health_onboarding_completions_estimated_goal_id_fkey', 'weight_checkin_requests_user_id_fkey',
-      'weight_checkin_requests_body_metric_id_fkey',
       'meal_groups_user_id_fkey', 'meal_nutrition_analysis_requests_user_id_fkey',
       'meal_group_mutation_requests_user_id_fkey', 'meal_group_mutation_requests_meal_group_id_user_id_fkey',
       'meal_group_sync_outbox_user_id_fkey', 'meal_group_sync_outbox_meal_group_id_user_id_fkey',
@@ -502,9 +533,6 @@ if (partiallyConfigured) {
       'users_email_key', 'users_mongo_user_id_key', 'meal_groups_user_id_idempotency_key_key',
       'meal_groups_meal_group_id_user_id_key', 'meal_nutrition_analysis_requests_user_id_idempotency_key_key',
       'water_intake_logs_public_id_key', 'meal_plan_entries_public_id_key',
-      'health_onboarding_completions_user_id_key', 'health_onboarding_completions_user_key_key',
-      'health_onboarding_completions_baseline_metric_id_key', 'health_onboarding_completions_estimated_goal_id_key',
-      'weight_checkin_requests_user_key_key',
     ]) {
       assert.ok(uniqueConstraints.rows.some((row) => row.constraint_name === expected), `Missing unique constraint ${expected}`)
     }
@@ -519,10 +547,9 @@ if (partiallyConfigured) {
     `)
     for (const expected of [
       'users', 'health_goals', 'food_items', 'meal_logs', 'meal_write_requests', 'meal_sync_outbox', 'exercise_logs',
-      'body_metrics', 'nutrient_alerts', 'hunger_patterns', 'recommendations',
+      'body_metrics', 'nutrient_alerts', 'hunger_patterns',
       'meal_nutrition_snapshots', 'meal_groups', 'meal_nutrition_analysis_requests', 'meal_group_items',
       'water_intake_logs', 'meal_plan_entries',
-      'health_onboarding_completions', 'weight_checkin_requests',
     ]) {
       assert.ok(checkConstraints.rows.some((row) => row.table_name === `public.${expected}` && row.check_count > 0), `Missing checks on ${expected}`)
     }
@@ -1171,6 +1198,17 @@ if (partiallyConfigured) {
       }).set('Origin', origin)
       assert.equal(smartAnalytics.status, 200)
       assert.equal(smartAnalytics.body.source, 'POSTGRESQL_SMART_MEAL_GROUPS')
+
+      const pgPersonalized = await userAClient.get('/api/analytics/personalized-nutrition').query({
+        date: todayUtc, rangeDays: 1,
+      }).set('Origin', origin)
+      assert.equal(pgPersonalized.status, 200)
+      assert.equal(pgPersonalized.body.nutrients.length, 20)
+      assert.ok(pgPersonalized.body.mealCount >= 1)
+      const pgCal = pgPersonalized.body.nutrients.find((n: { key: string }) => n.key === 'calories')
+      const pgIron = pgPersonalized.body.nutrients.find((n: { key: string }) => n.key === 'iron_mg')
+      assert.ok((pgCal?.consumed ?? 0) >= 364)
+      assert.ok((pgIron?.consumed ?? 0) >= 1)
       assert.equal(smartAnalytics.body.summary.mealCount, 1)
       assert.equal(smartAnalytics.body.summary.itemCount, 2)
       assert.equal(smartAnalytics.body.summary.caloriesKcal.total, 364)
@@ -2077,6 +2115,32 @@ if (partiallyConfigured) {
     await pool.query('DELETE FROM public.users WHERE user_id = $1', [userId])
     await pool.query('DELETE FROM public.food_items WHERE food_id = ANY($1::bigint[])', [[regularFoodId, unplannedFoodId]])
 
+    // Verify user deletion via usersRepository succeeds after Migration 013 retired public.recommendations.
+    const deletableMongoId = randomUUID().replaceAll('-', '').slice(0, 24)
+    const deletableEmail = `delete-after-013-${deletableMongoId}@example.test`
+    await pool.query(
+      `INSERT INTO public.users (full_name, email, mongo_user_id) VALUES ('Delete after 013', $1, $2)`,
+      [deletableEmail, deletableMongoId],
+    )
+    await connectToPostgres({
+      host: testValues.POSTGRES_TEST_HOST!,
+      port: Number(testValues.POSTGRES_TEST_PORT),
+      database,
+      user: testValues.POSTGRES_TEST_USER!,
+      password: testValues.POSTGRES_TEST_PASSWORD!,
+      ssl: false,
+      poolMax: 2,
+      connectionTimeoutMillis: 2_000,
+      idleTimeoutMillis: 1_000,
+    })
+    try {
+      await deleteRelationalUserByMongoIdentity(deletableMongoId, deletableEmail)
+    } finally {
+      await closePostgresPool()
+    }
+    assert.equal((await pool.query('SELECT 1 FROM public.users WHERE mongo_user_id = $1', [deletableMongoId])).rowCount, 0)
+
+    assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '013_retire_unused_tables')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '012_smart_meal_group_lifecycle')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '010_health_onboarding_and_weight_checkins')
@@ -2101,7 +2165,7 @@ if (partiallyConfigured) {
     `, [legacyUser.rows[0]!.user_id, legacyFood.rows[0]!.food_id])
     assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), [
       '005_hybrid_unplanned_outbox', '006_nutrition_detail_and_height_snapshots', '007_recalculate_nutrient_alerts',
-      '008_water_intake_logs', '009_meal_plan_entries', '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle',
+      '008_water_intake_logs', '009_meal_plan_entries', '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables',
     ])
     const legacyState = await pool.query<{ hybrid_sync_state: string; public_id: string }>(`
       SELECT hybrid_sync_state, public_id FROM public.meal_logs
@@ -2111,6 +2175,7 @@ if (partiallyConfigured) {
     assert.ok(legacyState.rows[0]?.public_id)
     await pool.query('DELETE FROM public.users WHERE user_id = $1', [legacyUser.rows[0]!.user_id])
     await pool.query('DELETE FROM public.food_items WHERE food_id = $1', [legacyFood.rows[0]!.food_id])
+    assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '013_retire_unused_tables')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '012_smart_meal_group_lifecycle')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '010_health_onboarding_and_weight_checkins')
@@ -2128,8 +2193,9 @@ if (partiallyConfigured) {
     assert.deepEqual(await applyPendingMigrations(pool, migrationsDirectory), [
       '003_postgres_application_integration', '004_user_owned_food_catalog', '005_hybrid_unplanned_outbox',
       '006_nutrition_detail_and_height_snapshots', '007_recalculate_nutrient_alerts',
-      '008_water_intake_logs', '009_meal_plan_entries', '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle',
+      '008_water_intake_logs', '009_meal_plan_entries', '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables',
     ])
+    assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '013_retire_unused_tables')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '012_smart_meal_group_lifecycle')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '011_smart_meal_logger')
     assert.equal(await rollbackLastMigration(pool, migrationsDirectory), '010_health_onboarding_and_weight_checkins')
@@ -2149,7 +2215,7 @@ if (partiallyConfigured) {
       '002_analytics_views_and_alert_trigger', '003_postgres_application_integration',
       '004_user_owned_food_catalog', '005_hybrid_unplanned_outbox', '006_nutrition_detail_and_height_snapshots',
       '007_recalculate_nutrient_alerts', '008_water_intake_logs', '009_meal_plan_entries',
-      '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle',
+      '010_health_onboarding_and_weight_checkins', '011_smart_meal_logger', '012_smart_meal_group_lifecycle', '013_retire_unused_tables',
     ])
     const reappliedStatus = await getMigrationStatus(pool, migrationsDirectory)
     assert.ok(reappliedStatus.migrations.every((migration) => migration.state === 'applied'))

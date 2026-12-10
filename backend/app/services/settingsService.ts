@@ -4,7 +4,9 @@ import type { AppConfig } from '../config/env.js'
 import { deleteCurrentHealthGoal, upsertCurrentHealthGoal } from '../repositories/postgres/healthGoalsRepository.js'
 import { ensureAuthenticatedRelationalUser } from './postgresIdentityService.js'
 import { getNutritionGoalValues } from './healthGoalsService.js'
+import { refreshTodayGoalSnapshot } from './personalizedNutrientGoalsService.js'
 import { targetWeightValidationError } from './healthEstimate.js'
+import { calculateRecommendedWaterGoal } from './waterGoalService.js'
 import { AppError } from '../utils/AppError.js'
 import type { UpdateProfileInput, UpdateSettingsInput } from '../validators/settings.js'
 
@@ -34,6 +36,20 @@ function serializeSettings(
   nutritionGoals: Awaited<ReturnType<typeof getNutritionGoalValues>>,
 ) {
   const settingsObject = settings.toObject()
+  const waterRecommendation = calculateRecommendedWaterGoal({
+    weightKg: user.weightKg,
+    heightCm: user.heightCm,
+    age: user.age,
+    activityLevel: user.activityLevel,
+    pregnancyStatus: settingsObject.healthAssessment?.pregnancyStatus,
+    relevantConditionStatus: settingsObject.healthAssessment?.relevantConditionStatus,
+  })
+  const waterGoalCustomized = Boolean(settingsObject.goals?.waterGoalCustomized)
+  const storedWaterGoalMl = typeof settingsObject.goals?.waterGoalMl === 'number' ? settingsObject.goals.waterGoalMl : null
+  const activeWaterGoalMl = waterGoalCustomized
+    ? (storedWaterGoalMl ?? waterRecommendation.recommendedWaterGoalMl)
+    : (storedWaterGoalMl ?? waterRecommendation.recommendedWaterGoalMl)
+
   const profile: Record<string, unknown> = {
     fullName: user.fullName,
     email: user.email,
@@ -46,7 +62,12 @@ function serializeSettings(
     profile,
     goals: {
       ...(settingsObject.goals?.objectives ? { objectives: settingsObject.goals.objectives } : {}),
-      ...(typeof settingsObject.goals?.waterGoalMl === 'number' ? { waterGoalMl: settingsObject.goals.waterGoalMl } : {}),
+      ...(activeWaterGoalMl !== null ? { waterGoalMl: activeWaterGoalMl } : {}),
+      recommendedWaterGoalMl: waterRecommendation.recommendedWaterGoalMl,
+      waterGoalCustomized,
+      waterGoalStatus: waterRecommendation.status,
+      waterGoalGuidance: waterRecommendation.guidance,
+      waterGoalConservative: waterRecommendation.isConservativeGuidance,
       ...nutritionGoals.goals,
     },
     dataSources: {
@@ -94,8 +115,34 @@ async function applyProfile(userId: string, profile: UpdateProfileInput) {
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'The account could not be found.')
 }
 
+export async function syncAutoWaterGoalIfNotCustomized(userId: string) {
+  const [user, settings] = await Promise.all([
+    User.findById(userId).select('weightKg heightCm age activityLevel'),
+    ensureSettings(userId),
+  ])
+  if (!user) return
+  if (settings.goals?.waterGoalCustomized) return
+  const rec = calculateRecommendedWaterGoal({
+    weightKg: user.weightKg,
+    heightCm: user.heightCm,
+    age: user.age,
+    activityLevel: user.activityLevel,
+    pregnancyStatus: settings.healthAssessment?.pregnancyStatus,
+    relevantConditionStatus: settings.healthAssessment?.relevantConditionStatus,
+  })
+  if (rec.recommendedWaterGoalMl !== null) {
+    await UserSettings.updateOne(
+      { userId: new mongoose.Types.ObjectId(userId) },
+      { $set: { 'goals.waterGoalMl': rec.recommendedWaterGoalMl, 'goals.waterGoalCustomized': false } },
+      { runValidators: true },
+    )
+  }
+}
+
 export async function updateUserProfile(userId: string, profile: UpdateProfileInput, config?: AppConfig) {
   await applyProfile(userId, profile)
+  await syncAutoWaterGoalIfNotCustomized(userId)
+  await refreshTodayGoalSnapshot(userId)
   return getUserSettings(userId, config)
 }
 
@@ -104,7 +151,7 @@ export async function updateUserSettings(userId: string, input: UpdateSettingsIn
   const set: Record<string, unknown> = {}
   const unset: Record<string, 1> = {}
   if (input.goals) {
-    const { objectives, waterGoalMl, calories, proteinG, carbsG, fatG, fiberG } = input.goals
+    const { objectives, waterGoalMl, waterGoalCustomized, calories, proteinG, carbsG, fatG, fiberG } = input.goals
     if (config?.postgres) {
       const goalPatch = {
         ...(calories !== undefined ? { dailyCalories: calories } : {}),
@@ -123,10 +170,40 @@ export async function updateUserSettings(userId: string, input: UpdateSettingsIn
         }
       }
       if (objectives !== undefined) set['goals.objectives'] = objectives
-      if (waterGoalMl === null) unset['goals.waterGoalMl'] = 1
-      else if (waterGoalMl !== undefined) set['goals.waterGoalMl'] = waterGoalMl
     } else {
-      unsetNullableFields(input.goals, 'goals', set, unset)
+      const restGoals = { ...input.goals }
+      delete restGoals.waterGoalMl
+      delete restGoals.waterGoalCustomized
+      unsetNullableFields(restGoals, 'goals', set, unset)
+    }
+
+    if (waterGoalCustomized === false) {
+      const [user, settings] = await Promise.all([
+        User.findById(userId).select('weightKg heightCm age activityLevel'),
+        ensureSettings(userId),
+      ])
+      const rec = user
+        ? calculateRecommendedWaterGoal({
+            weightKg: user.weightKg,
+            heightCm: user.heightCm,
+            age: user.age,
+            activityLevel: user.activityLevel,
+            pregnancyStatus: settings.healthAssessment?.pregnancyStatus,
+            relevantConditionStatus: settings.healthAssessment?.relevantConditionStatus,
+          })
+        : null
+      set['goals.waterGoalCustomized'] = false
+      if (rec?.recommendedWaterGoalMl !== null && rec?.recommendedWaterGoalMl !== undefined) {
+        set['goals.waterGoalMl'] = rec.recommendedWaterGoalMl
+      } else {
+        unset['goals.waterGoalMl'] = 1
+      }
+    } else if (waterGoalMl === null) {
+      unset['goals.waterGoalMl'] = 1
+      set['goals.waterGoalCustomized'] = false
+    } else if (waterGoalMl !== undefined) {
+      set['goals.waterGoalMl'] = waterGoalMl
+      set['goals.waterGoalCustomized'] = true
     }
   }
   if (input.foodPreferences) unsetNullableFields(input.foodPreferences as Record<string, unknown>, 'foodPreferences', set, unset)
@@ -138,6 +215,9 @@ export async function updateUserSettings(userId: string, input: UpdateSettingsIn
       { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
       { runValidators: true },
     )
+  }
+  if (input.profile || input.goals) {
+    await refreshTodayGoalSnapshot(userId)
   }
   return getUserSettings(userId, config)
 }

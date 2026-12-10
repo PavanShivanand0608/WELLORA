@@ -1,11 +1,13 @@
-import { useMemo, useState, type FormEvent } from 'react'
-import { Check, ChevronLeft, ChevronRight, Pencil, Plus, Settings2, Trash2, Waves } from 'lucide-react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { Check, ChevronLeft, ChevronRight, Pencil, Plus, RotateCcw, Settings2, Trash2, Waves } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { type PostgresDateFilters, type PostgresWaterIntake } from '../../api/postgres'
 import { useSettings } from '../../context/SettingsContext'
 import { formatDateKey, getDateKeyInTimezone, getDateTimeBoundsInTimezone, getTimeKeyInTimezone, localDateTimeToIso, shiftDateKey } from '../../lib/date'
 import { usePostgresHealthMutations, usePostgresWaterIntake } from '../../hooks/usePostgresHealthTracking'
-import { Button, Card, Input } from '../ui'
+import { computeWaterProgressSummary, validateCustomHigherWaterGoal, WATER_CUSTOM_SAFETY_MAX_ML } from '../../lib/waterGoalSummary'
+import { Badge, Button, Card, Input } from '../ui'
 
 interface WaterIntakePanelProps {
   bounds: Pick<PostgresDateFilters, 'startDate' | 'endDate'>
@@ -97,7 +99,10 @@ function AnimatedWaterBottle({ percentage, consumedMl, goalMl }: {
 
 export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTime, enabled }: WaterIntakePanelProps) {
   const { settings, saveSettings, isSaving: isSavingGoal } = useSettings()
-  const goalMl = settings.goals.waterGoalMl ?? null
+  const recommendedGoalMl = settings.goals.recommendedWaterGoalMl ?? null
+  const isCustomized = Boolean(settings.goals.waterGoalCustomized)
+  const goalMl = settings.goals.waterGoalMl ?? recommendedGoalMl ?? null
+  const waterGoalGuidance = settings.goals.waterGoalGuidance ?? null
   const [selectedDay, setSelectedDay] = useState(today)
   const [goalInput, setGoalInput] = useState('')
   const [goalEditorOpen, setGoalEditorOpen] = useState(false)
@@ -107,6 +112,7 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
   const [draft, setDraft] = useState(() => newDraft(today, currentTime))
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
+  const quickLogInFlightRef = useRef(false)
 
   const dayBounds = useMemo(() => getDateTimeBoundsInTimezone(selectedDay, timezone), [selectedDay, timezone])
   const weekStart = shiftDateKey(selectedDay, -6)
@@ -120,9 +126,18 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
   const mutations = usePostgresHealthMutations()
   const rows = dayQuery.data?.waterLogs ?? []
   const consumedMl = dayQuery.data?.totalAmountMl ?? 0
-  const percentage = goalMl && goalMl > 0 ? (consumedMl / goalMl) * 100 : null
-  const remainingMl = goalMl && goalMl > 0 ? Math.max(goalMl - consumedMl, 0) : null
-  const exceededMl = goalMl && goalMl > 0 && consumedMl > goalMl ? consumedMl - goalMl : 0
+  const {
+    remainingMl,
+    exceededMl,
+    percentage,
+    goalSourceLabel,
+    differenceFromRecommendedMl,
+  } = computeWaterProgressSummary({
+    consumedMl,
+    activeGoalMl: goalMl,
+    recommendedGoalMl,
+    isCustomized,
+  })
 
   const weeklyChartData = useMemo(() => {
     const byDate = new Map<string, number>()
@@ -160,6 +175,8 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
   }
 
   async function quickLog(amountMl: number) {
+    if (quickLogInFlightRef.current) return
+    quickLogInFlightRef.current = true
     setError('')
     setFeedback('')
     try {
@@ -171,6 +188,8 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
       setFeedback(`Added ${amountMl} ml to your water intake.`)
     } catch (cause) {
       setError(errorMessage(cause))
+    } finally {
+      quickLogInFlightRef.current = false
     }
   }
 
@@ -204,23 +223,42 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
 
   async function saveGoal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const parsed = Number(goalInput)
-    if (!Number.isFinite(parsed) || parsed < 250 || parsed > 10_000) {
-      setError('Enter a daily hydration goal between 250 ml and 10,000 ml.')
+    const validation = validateCustomHigherWaterGoal(goalInput, recommendedGoalMl)
+    if (!validation.ok) {
+      setError(validation.message)
       return
     }
-    const roundedGoal = Math.round(parsed)
     try {
       await saveSettings({
         ...settings,
         goals: {
           ...settings.goals,
-          waterGoalMl: roundedGoal,
+          waterGoalMl: validation.valueMl,
+          waterGoalCustomized: true,
         },
       })
       setGoalEditorOpen(false)
       setError('')
-      setFeedback(`Daily hydration goal set to ${roundedGoal.toLocaleString()} ml.`)
+      setFeedback(`Custom daily hydration goal updated to ${validation.valueMl.toLocaleString()} ml.`)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    }
+  }
+
+  async function resetToRecommendedGoal() {
+    if (recommendedGoalMl === null) return
+    try {
+      await saveSettings({
+        ...settings,
+        goals: {
+          ...settings.goals,
+          waterGoalMl: recommendedGoalMl,
+          waterGoalCustomized: false,
+        },
+      })
+      setGoalEditorOpen(false)
+      setError('')
+      setFeedback(`Daily hydration goal reset to the assessment-based recommendation (${recommendedGoalMl.toLocaleString()} ml).`)
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -288,13 +326,19 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
         <AnimatedWaterBottle consumedMl={consumedMl} goalMl={goalMl} percentage={percentage} />
 
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <div className="rounded-tile bg-screen p-3">
               <p className="text-[11px] text-muted">Consumed</p>
               <p className="mt-1 text-lg font-semibold text-ink">{consumedMl.toLocaleString()} ml</p>
             </div>
             <div className="rounded-tile bg-screen p-3">
-              <p className="text-[11px] text-muted">Daily goal</p>
+              <p className="text-[11px] text-muted">Recommended goal</p>
+              <p className="mt-1 text-lg font-semibold text-ink">
+                {recommendedGoalMl ? `${recommendedGoalMl.toLocaleString()} ml` : 'Complete assessment'}
+              </p>
+            </div>
+            <div className="rounded-tile bg-screen p-3">
+              <p className="text-[11px] text-muted">Active daily goal</p>
               <p className="mt-1 text-lg font-semibold text-ink">{goalMl ? `${goalMl.toLocaleString()} ml` : 'Not set'}</p>
             </div>
             <div className="rounded-tile bg-screen p-3">
@@ -307,7 +351,22 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
               <p className="text-[11px] text-muted">Progress</p>
               <p className="mt-1 text-lg font-semibold text-ink">{percentage !== null ? `${Number(percentage.toFixed(1))}%` : '—'}</p>
             </div>
+            <div className="rounded-tile bg-screen p-3">
+              <p className="text-[11px] text-muted">Goal source</p>
+              <div className="mt-1.5">
+                <Badge variant={goalSourceLabel === 'Custom' ? 'unplanned' : goalSourceLabel === 'Assessment-based' ? 'regular' : 'neutral'}>
+                  {goalSourceLabel}
+                </Badge>
+              </div>
+            </div>
           </div>
+
+          {goalMl === null ? (
+            <div className="rounded-tile border border-dashed border-line bg-screen p-3 text-xs text-muted">
+              Complete your health assessment (including weight) so Wellora can calculate an estimated daily hydration goal.{' '}
+              <Link className="font-semibold text-ink underline" to="/onboarding">Complete assessment</Link>
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap gap-2">
             {[150, 250, 500].map((amount) => (
@@ -340,37 +399,71 @@ export function WaterIntakePanel({ minDate, maxDate, timezone, today, currentTim
               className="min-h-10 px-3 text-xs"
               icon={Settings2}
               onClick={() => {
-                setGoalInput(goalMl ? String(goalMl) : '2000')
+                const defaultCustom = goalMl ?? recommendedGoalMl ?? 2000
+                setGoalInput(String(defaultCustom))
                 setGoalEditorOpen((open) => !open)
+                setError('')
               }}
               variant="sand"
             >
-              {goalMl ? 'Edit water goal' : 'Set water goal'}
+              Increase custom daily goal
             </Button>
           </div>
 
           {goalEditorOpen ? (
-            <form className="flex flex-wrap items-end gap-2 rounded-tile border border-line bg-screen p-3" onSubmit={(event) => void saveGoal(event)}>
-              <Input
-                label="Daily hydration goal (ml)"
-                max="10000"
-                min="250"
-                onChange={(event) => setGoalInput(event.target.value)}
-                required
-                step="50"
-                type="number"
-                value={goalInput}
-                variant="light"
-              />
-              <Button className="min-h-10 px-3 text-xs" disabled={isSavingGoal} type="submit" variant="dark">
-                {isSavingGoal ? 'Saving...' : 'Save goal'}
-              </Button>
-              <Button className="min-h-10 px-3 text-xs" disabled={isSavingGoal} onClick={() => setGoalEditorOpen(false)} type="button" variant="light">Cancel</Button>
+            <form className="space-y-3 rounded-tile border border-line bg-screen p-3.5" onSubmit={(event) => void saveGoal(event)}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-muted">
+                  Recommended goal: <strong className="text-ink">{recommendedGoalMl ? `${recommendedGoalMl.toLocaleString()} ml` : 'Not set'}</strong>
+                </span>
+                <span className="text-muted">
+                  Current active goal: <strong className="text-ink">{goalMl ? `${goalMl.toLocaleString()} ml` : 'Not set'}</strong>
+                </span>
+                {recommendedGoalMl !== null && Number.isFinite(Number(goalInput)) && Number(goalInput) >= recommendedGoalMl ? (
+                  <Badge variant="neutral">
+                    +{Math.round(Number(goalInput) - recommendedGoalMl).toLocaleString()} ml vs recommended
+                  </Badge>
+                ) : differenceFromRecommendedMl !== null && differenceFromRecommendedMl > 0 ? (
+                  <Badge variant="neutral">+{differenceFromRecommendedMl.toLocaleString()} ml vs recommended</Badge>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <Input
+                  label="Custom higher daily goal (ml)"
+                  max={String(WATER_CUSTOM_SAFETY_MAX_ML)}
+                  min={String(recommendedGoalMl ?? 250)}
+                  onChange={(event) => setGoalInput(event.target.value)}
+                  required
+                  step="50"
+                  type="number"
+                  value={goalInput}
+                  variant="light"
+                />
+                <Button className="min-h-10 px-3 text-xs" disabled={isSavingGoal} type="submit" variant="dark">
+                  {isSavingGoal ? 'Saving...' : 'Save custom goal'}
+                </Button>
+                {isCustomized && recommendedGoalMl !== null ? (
+                  <Button
+                    className="min-h-10 px-3 text-xs"
+                    disabled={isSavingGoal}
+                    icon={RotateCcw}
+                    onClick={() => void resetToRecommendedGoal()}
+                    type="button"
+                    variant="light"
+                  >
+                    Reset to recommended
+                  </Button>
+                ) : null}
+                <Button className="min-h-10 px-3 text-xs" disabled={isSavingGoal} onClick={() => setGoalEditorOpen(false)} type="button" variant="light">Cancel</Button>
+              </div>
+              <p className="text-[11px] leading-5 text-muted">
+                Higher water intake is not always better. Users with medical fluid restrictions should follow their clinician’s instructions.
+              </p>
             </form>
           ) : null}
 
           <p className="text-[11px] leading-5 text-muted">
-            Hydration needs vary with activity, climate, and individual health circumstances.
+            {waterGoalGuidance ?? 'Estimated daily hydration goal (not a medical prescription). Hydration needs vary with activity, climate, and individual health circumstances.'}
           </p>
         </div>
       </div>

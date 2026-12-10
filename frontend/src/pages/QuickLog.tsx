@@ -1,6 +1,7 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Apple,
+  AlertCircle,
   ArrowLeft,
   Brain,
   CheckCircle2,
@@ -8,29 +9,31 @@ import {
   Clock3,
   Coffee,
   Heart,
+  Gauge,
   RotateCcw,
+  ScanSearch,
   Sparkles,
   Users,
   Utensils,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { FoodArt } from '../components/FoodArt'
 import { Badge, Button, Card, Chip, Input } from '../components/ui'
-import { useMealData } from '../context/MealDataContext'
-import { getLocalDateKey, getLocalTimeKey } from '../lib/date'
+import { useSettings } from '../context/SettingsContext'
+import { ApiRequestError } from '../api/client'
+import { getDateKeyInTimezone, getTimeKeyInTimezone, localDateTimeToIso } from '../lib/date'
+import { useCreateHybridUnplannedMeal, useFoodCatalogSearch } from '../hooks/useHybridUnplannedMeals'
+import type { PostgresFoodItem } from '../api/postgres'
 import type { EatingCue, EatingCueDetail, HungerLevel, MealCategory } from '../types/meal'
 
 interface QuickLogValues {
-  foodName: string
   mealType: MealCategory | ''
   date: string
   time: string
   quantity: string
-  servingUnit: string
-  calories: string
-  eatingCue: EatingCueDetail | ''
+  eatingCue: EatingCueDetail | 'OVERATE' | ''
   hungerLevel: HungerLevel | null
   moodBefore: string
   moodAfter: string
@@ -38,10 +41,11 @@ interface QuickLogValues {
   context: string
 }
 
-type QuickLogErrors = Partial<Record<keyof QuickLogValues, string>>
+type QuickLogErrors = Partial<Record<keyof QuickLogValues, string>> & { foodId?: string }
+type QuickLogErrorField = keyof QuickLogValues | 'foodId'
 
 interface CueOption {
-  value: EatingCueDetail
+  value: EatingCueDetail | 'OVERATE'
   label: string
   icon: LucideIcon
   canonicalCue: EatingCue
@@ -50,6 +54,7 @@ interface CueOption {
 const cueOptions: CueOption[] = [
   { value: 'PHYSICAL_HUNGER', label: 'Physical hunger', icon: Apple, canonicalCue: 'HUNGRY' },
   { value: 'CRAVINGS', label: 'Cravings', icon: Sparkles, canonicalCue: 'CRAVING' },
+  { value: 'OVERATE', label: 'Overate', icon: Gauge, canonicalCue: 'OVERATE' },
   { value: 'STRESS', label: 'Stress', icon: Brain, canonicalCue: 'JUST_BECAUSE' },
   { value: 'BOREDOM', label: 'Boredom', icon: Coffee, canonicalCue: 'JUST_BECAUSE' },
   { value: 'EMOTIONAL_EATING', label: 'Emotional eating', icon: Heart, canonicalCue: 'JUST_BECAUSE' },
@@ -73,19 +78,15 @@ const mealCategories: Array<{ value: MealCategory; label: string }> = [
   { value: 'SNACK', label: 'Snack' },
 ]
 
-const servingUnits = ['serving', 'bowl', 'cup', 'plate', 'piece', 'package', 'other']
 const moods = ['Calm', 'Content', 'Happy', 'Neutral', 'Stressed', 'Low', 'Other']
 
-function initialValues(): QuickLogValues {
+function initialValues(timeZone = 'UTC'): QuickLogValues {
   const now = new Date()
   return {
-    foodName: '',
     mealType: '',
-    date: getLocalDateKey(now),
-    time: getLocalTimeKey(now),
+    date: getDateKeyInTimezone(now, timeZone),
+    time: getTimeKeyInTimezone(now, timeZone),
     quantity: '1',
-    servingUnit: 'serving',
-    calories: '',
     eatingCue: '',
     hungerLevel: null,
     moodBefore: '',
@@ -95,23 +96,26 @@ function initialValues(): QuickLogValues {
   }
 }
 
-function validate(values: QuickLogValues): QuickLogErrors {
+function validate(values: QuickLogValues, selectedFood: PostgresFoodItem | null, timeZone: string): QuickLogErrors {
   const errors: QuickLogErrors = {}
-  if (!values.foodName.trim()) errors.foodName = 'Enter the food you ate.'
+  if (!selectedFood) errors.foodId = 'Choose a food from the available catalog search results.'
+  else if (selectedFood.nutritionSource.status !== 'VERIFIED_SOURCE') {
+    errors.foodId = 'Quick Log requires nutrition values from a verified source. Choose a verified catalog food.'
+  }
   if (!values.mealType) errors.mealType = 'Choose a meal category.'
   if (!values.date) errors.date = 'Choose the meal date.'
   if (!values.time) errors.time = 'Choose the meal time.'
+  if (values.date && values.time) {
+    try {
+      localDateTimeToIso(values.date, values.time, timeZone)
+    } catch (error) {
+      errors.time = error instanceof Error ? error.message : 'Choose a valid local meal time.'
+    }
+  }
 
   const quantity = Number(values.quantity)
-  if (!values.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) {
-    errors.quantity = 'Portion size must be greater than zero.'
-  }
-  if (!values.servingUnit) errors.servingUnit = 'Choose a serving unit.'
-  if (values.calories.trim()) {
-    const calories = Number(values.calories)
-    if (!Number.isFinite(calories) || calories < 0) {
-      errors.calories = 'Calories must be a number equal to or greater than zero.'
-    }
+  if (!values.quantity.trim() || !Number.isFinite(quantity) || quantity < 0.5 || !Number.isInteger(quantity * 2)) {
+    errors.quantity = 'Portion size must be 0.5–100,000 servings in 0.5-serving steps.'
   }
   if (!values.eatingCue) errors.eatingCue = 'Choose what influenced this meal.'
   if (!values.hungerLevel) errors.hungerLevel = 'Choose a hunger level.'
@@ -120,89 +124,175 @@ function validate(values: QuickLogValues): QuickLogErrors {
 
 const controlClassName = 'min-h-12 w-full rounded-tile border border-line bg-surface px-3 text-sm text-ink outline-none transition-colors focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent'
 
+interface SubmissionAttempt {
+  fingerprint: string
+  idempotencyKey: string
+}
+
+function nutritionSourceLabel(food: PostgresFoodItem) {
+  const source = food.nutritionSource
+  if (source.status === 'VERIFIED_SOURCE' && source.name) return `Verified source: ${source.name}`
+  if (source.status === 'USER_ENTERED') return 'User-entered values · not independently verified'
+  return 'Nutrition source unknown'
+}
+
 function QuickLog() {
   const navigate = useNavigate()
-  const { addMeal } = useMealData()
-  const [values, setValues] = useState<QuickLogValues>(initialValues)
+  const location = useLocation()
+  const recognitionPrefill = location.state as { catalogFood?: PostgresFoodItem; quantity?: number } | null
+  const { settings } = useSettings()
+  const timeZone = settings.applicationPreferences.timezone || 'UTC'
+  const createMutation = useCreateHybridUnplannedMeal()
+  const [values, setValues] = useState<QuickLogValues>(() => ({
+    ...initialValues('UTC'),
+    ...(recognitionPrefill?.quantity && recognitionPrefill.quantity > 0 ? { quantity: String(recognitionPrefill.quantity) } : {}),
+  }))
+  const [foodSearch, setFoodSearch] = useState(recognitionPrefill?.catalogFood?.name ?? '')
+  const [debouncedFoodSearch, setDebouncedFoodSearch] = useState('')
+  const [selectedFood, setSelectedFood] = useState<PostgresFoodItem | null>(recognitionPrefill?.catalogFood ?? null)
   const [errors, setErrors] = useState<QuickLogErrors>({})
-  const [isSubmitting, setIsSubmitting] = useState(false)
   const [successMessage, setSuccessMessage] = useState('')
+  const [successStatus, setSuccessStatus] = useState<'READY' | 'PENDING' | 'FAILED' | null>(null)
   const [formMessage, setFormMessage] = useState('')
+  const [hasPendingAttempt, setHasPendingAttempt] = useState(false)
   const submittingRef = useRef(false)
+  const interactedRef = useRef(false)
+  const pendingAttemptRef = useRef<SubmissionAttempt | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
+  const isSubmitting = createMutation.isPending
+  const foodsQuery = useFoodCatalogSearch(debouncedFoodSearch.trim(), debouncedFoodSearch.trim().length >= 2 && !selectedFood)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedFoodSearch(foodSearch), 250)
+    return () => window.clearTimeout(timer)
+  }, [foodSearch])
+
+  useEffect(() => {
+    if (!interactedRef.current) setValues((current) => ({
+      ...current,
+      date: getDateKeyInTimezone(new Date(), timeZone),
+      time: getTimeKeyInTimezone(new Date(), timeZone),
+    }))
+  }, [timeZone])
 
   function update<K extends keyof QuickLogValues>(field: K, value: QuickLogValues[K]) {
+    interactedRef.current = true
+    pendingAttemptRef.current = null
+    setHasPendingAttempt(false)
     setValues((current) => ({ ...current, [field]: value }))
     setErrors((current) => ({ ...current, [field]: undefined }))
     setFormMessage('')
     setSuccessMessage('')
+    setSuccessStatus(null)
   }
 
   function resetForm() {
-    setValues(initialValues())
+    interactedRef.current = false
+    setValues(initialValues(timeZone))
+    setFoodSearch('')
+    setDebouncedFoodSearch('')
+    setSelectedFood(null)
     setErrors({})
     setFormMessage('')
     setSuccessMessage('')
+    setSuccessStatus(null)
+    setHasPendingAttempt(false)
+    pendingAttemptRef.current = null
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submittingRef.current) return
 
-    const nextErrors = validate(values)
+    const nextErrors = validate(values, selectedFood, timeZone)
     setErrors(nextErrors)
     setFormMessage('')
     setSuccessMessage('')
-    const firstError = Object.keys(nextErrors)[0] as keyof QuickLogValues | undefined
+    const firstError = Object.keys(nextErrors)[0] as QuickLogErrorField | undefined
     if (firstError) {
       setFormMessage('Please review the highlighted fields before saving.')
       const group = firstError === 'eatingCue' || firstError === 'hungerLevel'
       const target = group
         ? formRef.current?.querySelector<HTMLElement>(`[data-quick-log="${firstError}"]`)
-        : formRef.current?.querySelector<HTMLElement>(`[name="${firstError}"]`)
+        : firstError === 'foodId'
+          ? formRef.current?.querySelector<HTMLElement>('[name="foodSearch"]')
+          : formRef.current?.querySelector<HTMLElement>(`[name="${firstError}"]`)
       target?.focus()
       return
     }
 
     submittingRef.current = true
-    setIsSubmitting(true)
     try {
       const selectedCue = cueOptions.find((option) => option.value === values.eatingCue)
-      if (!selectedCue || !values.mealType || !values.hungerLevel) {
+      if (!selectedFood || !selectedCue || !values.mealType || !values.hungerLevel) {
         throw new Error('The quick log details were incomplete.')
       }
-      await addMeal({
-        foodName: values.foodName.trim(),
+      const input = {
+        foodId: selectedFood.publicId,
         mealType: values.mealType,
-        logType: 'UNPLANNED',
-        loggedAt: `${values.date}T${values.time}`,
+        loggedAt: localDateTimeToIso(values.date, values.time, timeZone),
         quantity: Number(values.quantity),
-        servingUnit: values.servingUnit,
-        ...(values.calories.trim() ? { calories: Number(values.calories) } : {}),
-        foodArt: 'bowl',
         eatingCue: selectedCue.canonicalCue,
-        eatingCueDetail: selectedCue.value,
+        ...(selectedCue.value !== 'OVERATE' ? { eatingCueDetail: selectedCue.value } : {}),
         hungerLevel: values.hungerLevel,
         ...(values.moodBefore ? { moodBefore: values.moodBefore } : {}),
         ...(values.moodAfter ? { moodAfter: values.moodAfter } : {}),
         ...(values.notes.trim() ? { notes: values.notes.trim() } : {}),
         ...(values.context.trim() ? { context: values.context.trim() } : {}),
-      })
-      setSuccessMessage(`${values.foodName.trim()} was added to your Meal Log.`)
-      setValues(initialValues())
+      }
+      const fingerprint = JSON.stringify(input)
+      if (!pendingAttemptRef.current || pendingAttemptRef.current.fingerprint !== fingerprint) {
+        pendingAttemptRef.current = { fingerprint, idempotencyKey: crypto.randomUUID() }
+        setHasPendingAttempt(true)
+      }
+      const response = await createMutation.mutateAsync({ input, idempotencyKey: pendingAttemptRef.current.idempotencyKey })
+      const syncStatus = response.syncStatus
+      setSuccessStatus(syncStatus)
+      setSuccessMessage(syncStatus === 'READY'
+        ? `${selectedFood.name} was saved.`
+        : syncStatus === 'FAILED'
+          ? `${selectedFood.name} was saved, though some extra notes need a quick retry.`
+          : `${selectedFood.name} was saved; extra notes are finishing saving.`)
+      pendingAttemptRef.current = null
+      setHasPendingAttempt(false)
+      interactedRef.current = false
+      setValues(initialValues(timeZone))
+      setFoodSearch('')
+      setDebouncedFoodSearch('')
+      setSelectedFood(null)
       setErrors({})
+      setFormMessage('')
     } catch (error) {
-      setFormMessage(error instanceof Error ? error.message : 'We could not save this quick log. Please try again.')
+      if (error instanceof ApiRequestError && error.code === 'IDEMPOTENCY_KEY_REUSED') {
+        pendingAttemptRef.current = null
+        setHasPendingAttempt(false)
+        setFormMessage('Your meal details changed since the last attempt. Please submit again to save the updated entry.')
+      } else if (error instanceof ApiRequestError && error.code === 'FOOD_ITEM_NOT_FOUND') {
+        pendingAttemptRef.current = null
+        setHasPendingAttempt(false)
+        setSelectedFood(null)
+        setFoodSearch('')
+        setFormMessage('That catalog item is no longer available to your account. Search again and choose an available food.')
+      } else if (error instanceof ApiRequestError && error.code === 'FOOD_NUTRITION_UNVERIFIED') {
+        setErrors((current) => ({ ...current, foodId: 'Quick Log requires nutrition values from a verified source. Choose a verified catalog food.' }))
+        setFormMessage('This catalog entry is not eligible for Quick Log because its nutrition source is not verified. Search again for a verified food.')
+      } else {
+        setFormMessage(`${error instanceof Error ? error.message : 'Something went wrong. Please try again.'} Retrying will keep your meal safe from duplicates.`)
+      }
     } finally {
       submittingRef.current = false
-      setIsSubmitting(false)
     }
   }
 
   const selectedCueLabel = cueOptions.find((option) => option.value === values.eatingCue)?.label
-  const caloriePreview = values.calories.trim() && Number.isFinite(Number(values.calories))
-    ? Number(values.calories)
-    : null
+  const quantity = Number(values.quantity)
+  const nutritionPreview = selectedFood && selectedFood.calories !== null && selectedFood.proteinG !== null && selectedFood.carbsG !== null && selectedFood.fatG !== null && selectedFood.fiberG !== null && Number.isFinite(quantity) && quantity > 0 ? {
+    calories: selectedFood.calories * quantity,
+    proteinG: selectedFood.proteinG * quantity,
+    carbsG: selectedFood.carbsG * quantity,
+    fatG: selectedFood.fatG * quantity,
+    fiberG: selectedFood.fiberG * quantity,
+  } : null
 
   return (
     <main className="min-w-0 space-y-7 sm:space-y-8">
@@ -215,12 +305,13 @@ function QuickLog() {
         <p className="mt-3 max-w-2xl text-sm leading-6 text-panel">
           No judgment here. A few thoughtful details can help you notice patterns over time.
         </p>
+        <Button type="button" variant="light" className="mt-4" onClick={() => navigate('/recognize')}><ScanSearch aria-hidden="true" className="size-4" />Recognize from a meal photo</Button>
       </header>
 
       {successMessage ? (
         <div role="status" aria-live="polite" className="flex items-start gap-3 rounded-tile border border-line bg-accent-soft/70 p-4 text-sm text-ink">
-          <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-          <div><p className="font-semibold">Quick Log saved</p><p className="mt-0.5">{successMessage}</p></div>
+          {successStatus === 'FAILED' ? <AlertCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0" /> : <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />}
+          <div><p className="font-semibold">{successStatus === 'READY' ? 'Quick Log saved' : successStatus === 'FAILED' ? 'Meal saved · retry notes' : 'Meal saved'}</p><p className="mt-0.5">{successMessage}</p><button type="button" className="mt-2 font-semibold text-ink underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => navigate('/meals')}>View Meal Log</button></div>
         </div>
       ) : null}
       {formMessage ? (
@@ -229,14 +320,55 @@ function QuickLog() {
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_19rem]">
         <form ref={formRef} noValidate onSubmit={handleSubmit} aria-busy={isSubmitting} className="min-w-0 space-y-5">
+          <fieldset disabled={isSubmitting} className="contents">
           <Card className="p-5 sm:p-6">
             <div className="mb-5 flex items-start gap-3">
               <span className="grid size-10 shrink-0 place-items-center rounded-tile bg-accent-soft text-ink"><Utensils aria-hidden="true" className="size-5" /></span>
-              <div><h2 className="font-semibold text-ink">Food information</h2><p className="mt-1 text-sm text-muted">A few basics about what you ate.</p></div>
+              <div><h2 className="font-semibold text-ink">Food information</h2><p className="mt-1 text-sm text-muted">Choose an available catalog item. Its nutrition source status is shown before saving; missing values are never estimated.</p></div>
             </div>
 
             <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-              <Input name="foodName" label="Food name" placeholder="e.g. Toast with avocado" value={values.foodName} onChange={(event) => update('foodName', event.target.value)} error={errors.foodName} variant="light" required className="min-w-0" />
+              <div className="relative min-w-0 sm:col-span-2">
+              <Input name="foodSearch" label="Search food catalog" placeholder="Search foods by name" maxLength={180} value={foodSearch} onChange={(event) => {
+                  const next = event.target.value
+                  pendingAttemptRef.current = null
+                  setHasPendingAttempt(false)
+                  setFoodSearch(next)
+                  if (selectedFood && next.trim().toLocaleLowerCase() !== selectedFood.name.toLocaleLowerCase()) setSelectedFood(null)
+                  setErrors((current) => ({ ...current, foodId: undefined }))
+                  setFormMessage('')
+                  setSuccessMessage('')
+                }} error={errors.foodId} variant="light" required className="min-w-0" />
+                {selectedFood ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-tile border border-line bg-cream/70 p-3" aria-live="polite">
+                    <div className="min-w-0"><p className="truncate text-sm font-semibold text-ink">Selected: {selectedFood.name}</p><p className="mt-0.5 text-xs text-muted">{selectedFood.category} · {selectedFood.servingLabel} ({selectedFood.servingG} g) · {nutritionSourceLabel(selectedFood)}</p></div>
+                    <button type="button" className="min-h-10 rounded-tile px-3 text-sm font-semibold text-ink underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { pendingAttemptRef.current = null; setHasPendingAttempt(false); setSelectedFood(null); setFoodSearch(''); setDebouncedFoodSearch('') }}>Change food</button>
+                  </div>
+                ) : null}
+                {selectedFood && selectedFood.nutritionSource.status !== 'VERIFIED_SOURCE' ? <p role="status" className="mt-2 rounded-tile border border-line bg-cream/70 p-3 text-sm text-ink">This catalog entry is not source-verified, so it cannot be used for Quick Log. Search for a verified catalog item or record it through the regular meal journal.</p> : null}
+                {!selectedFood && debouncedFoodSearch.trim().length >= 2 && foodsQuery.isFetching ? <p className="mt-2 text-sm text-muted" role="status">Searching the available catalog…</p> : null}
+                {!selectedFood && foodsQuery.error ? <p className="mt-2 text-sm text-panel" role="alert">{foodsQuery.error instanceof Error ? foodsQuery.error.message : 'Catalog search is unavailable.'}</p> : null}
+                {!selectedFood && !foodsQuery.isFetching && debouncedFoodSearch.trim().length >= 2 && foodsQuery.data?.length === 0 ? <p className="mt-2 rounded-tile bg-cream/70 p-3 text-sm text-muted">No available catalog foods match that search. Quick Log requires a catalog item with recorded nutrition; values are never estimated.</p> : null}
+                {!selectedFood && (foodsQuery.data?.length ?? 0) > 0 ? (
+                  <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto rounded-tile border border-line bg-surface p-2" aria-label="Available food catalog results">
+                    {foodsQuery.data?.map((food) => (
+                      <li key={food.publicId}>
+                        <button type="button" onClick={() => {
+                          pendingAttemptRef.current = null
+                          setHasPendingAttempt(false)
+                          setSelectedFood(food)
+                          setFoodSearch(food.name)
+                          setDebouncedFoodSearch('')
+                          setErrors((current) => ({ ...current, foodId: undefined }))
+                        }} className="flex min-h-12 w-full items-center justify-between gap-3 rounded-tile px-3 py-2 text-left hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                          <span className="min-w-0"><span className="block truncate text-sm font-semibold text-ink">{food.name}</span><span className="block truncate text-xs text-muted">{food.category} · {food.servingLabel} · {food.nutritionSource.status.replaceAll('_', ' ').toLowerCase()}</span></span>
+                          <span className="shrink-0 text-xs tabular-nums text-muted">{food.calories} kcal</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
 
               <label className="grid min-w-0 content-start gap-2 text-sm font-medium text-ink" htmlFor="quick-meal-category">
                 <span>Meal category <span className="text-accent" aria-hidden="true">*</span></span>
@@ -249,18 +381,17 @@ function QuickLog() {
 
               <Input name="date" label="Meal date" type="date" value={values.date} onChange={(event) => update('date', event.target.value)} error={errors.date} variant="light" required className="min-w-0" />
               <Input name="time" label="Meal time" type="time" value={values.time} onChange={(event) => update('time', event.target.value)} error={errors.time} variant="light" required className="min-w-0" />
-              <Input name="quantity" label="Portion size" type="number" min="0.1" step="0.1" value={values.quantity} onChange={(event) => update('quantity', event.target.value)} error={errors.quantity} variant="light" required className="min-w-0" />
+              <div className="min-w-0">
+                <Input name="quantity" label="Portion size (servings)" type="number" min="0.5" max="100000" step="0.5" value={values.quantity} onChange={(event) => update('quantity', event.target.value)} error={errors.quantity} variant="light" required className="min-w-0" disabled={!selectedFood} />
+                <p className="mt-1.5 text-xs leading-5 text-muted">{selectedFood ? `Measured in ${selectedFood.servingLabel} units.` : 'Select a catalog food to choose portions.'}</p>
+              </div>
+            </div>
 
-              <label className="grid min-w-0 content-start gap-2 text-sm font-medium text-ink" htmlFor="quick-serving-unit">
-                <span>Serving unit <span className="text-accent" aria-hidden="true">*</span></span>
-                <select id="quick-serving-unit" name="servingUnit" value={values.servingUnit} onChange={(event) => update('servingUnit', event.target.value)} aria-invalid={Boolean(errors.servingUnit)} aria-describedby={errors.servingUnit ? 'quick-serving-unit-error' : undefined} className={`${controlClassName} ${errors.servingUnit ? 'border-accent' : ''}`}>
-                  {servingUnits.map((unit) => <option key={unit} value={unit}>{unit.charAt(0).toUpperCase() + unit.slice(1)}</option>)}
-                </select>
-                {errors.servingUnit ? <span id="quick-serving-unit-error" role="alert" className="text-xs font-normal text-panel">{errors.servingUnit}</span> : null}
-              </label>
-
-              <Input name="calories" label="Calories (optional)" type="number" min="0" step="any" placeholder="Add if known" value={values.calories} onChange={(event) => update('calories', event.target.value)} error={errors.calories} variant="light" className="min-w-0" />
-              <p className="self-end pb-1 text-xs leading-5 text-muted">Leave blank if you do not have a calorie estimate.</p>
+            <div className="mt-5 rounded-tile border border-line bg-screen p-4" aria-live="polite">
+              <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="text-sm font-semibold text-ink">Calculated nutrition</h3><span className="text-xs text-muted">Catalog per-serving values × quantity</span></div>
+              {nutritionPreview ? <div className="mt-3 grid grid-cols-2 gap-2 min-[480px]:grid-cols-3 sm:grid-cols-5">{([
+                ['Calories', nutritionPreview.calories, 'kcal'], ['Protein', nutritionPreview.proteinG, 'g'], ['Carbohydrates', nutritionPreview.carbsG, 'g'], ['Fat', nutritionPreview.fatG, 'g'], ['Fibre', nutritionPreview.fiberG, 'g'],
+              ] as const).map(([label, value, unit]) => <div key={label} className="rounded-tile bg-surface p-2.5"><p className="text-[11px] text-muted">{label}</p><p className="mt-1 text-sm font-semibold tabular-nums text-ink">{Number.isInteger(value) ? value : value.toFixed(1)} <span className="text-[10px] font-normal text-muted">{unit}</span></p></div>)}</div> : <p className="mt-2 text-sm text-muted">Choose a food and serving quantity to preview its recorded nutrition.</p>}
             </div>
           </Card>
 
@@ -268,13 +399,14 @@ function QuickLog() {
             <fieldset className="min-w-0" data-quick-log="eatingCue" tabIndex={-1} aria-invalid={Boolean(errors.eatingCue)} aria-describedby={errors.eatingCue ? 'quick-cue-error' : undefined}>
               <legend className="text-base font-semibold text-ink">What influenced your eating?</legend>
               <p className="mt-1 text-sm text-muted">Choose the cue that feels closest to this moment.</p>
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {cueOptions.map(({ icon, label, value }) => (
                   <Chip key={value} selected={values.eatingCue === value} icon={icon} className="min-h-12 w-full justify-start rounded-tile px-3 text-left text-xs sm:text-sm" aria-label={label} onClick={() => update('eatingCue', value)}>
                     {label}
                   </Chip>
                 ))}
               </div>
+              <p className="mt-3 text-xs leading-5 text-muted">Your selected eating cue and context are saved with your meal history.</p>
               {errors.eatingCue ? <p id="quick-cue-error" role="alert" className="mt-2 text-sm text-panel">{errors.eatingCue}</p> : null}
             </fieldset>
           </Card>
@@ -312,10 +444,10 @@ function QuickLog() {
                 </select>
               </label>
               <label className="grid gap-2 text-sm font-medium text-ink sm:col-span-2" htmlFor="quick-log-notes">Notes <span className="font-normal text-muted">(optional)</span>
-                <textarea id="quick-log-notes" name="notes" rows={3} value={values.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Anything you would like to remember?" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
+              <textarea id="quick-log-notes" name="notes" rows={3} maxLength={2000} value={values.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Anything you would like to remember?" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
               </label>
               <label className="grid gap-2 text-sm font-medium text-ink sm:col-span-2" htmlFor="quick-log-context">Additional context <span className="font-normal text-muted">(optional)</span>
-                <textarea id="quick-log-context" name="context" rows={3} value={values.context} onChange={(event) => update('context', event.target.value)} placeholder="For example, where you were or what was happening" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
+              <textarea id="quick-log-context" name="context" rows={3} maxLength={1000} value={values.context} onChange={(event) => update('context', event.target.value)} placeholder="For example, where you were or what was happening" className="w-full resize-y rounded-tile border border-line bg-surface px-3 py-3 text-sm font-normal text-ink outline-none placeholder:text-muted focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent" />
               </label>
             </div>
           </Card>
@@ -324,9 +456,10 @@ function QuickLog() {
             <Button variant="light" icon={ArrowLeft} disabled={isSubmitting} onClick={() => navigate('/meals')}>Cancel</Button>
             <div className="flex flex-col-reverse gap-3 sm:flex-row">
               <Button variant="sand" icon={RotateCcw} disabled={isSubmitting} onClick={resetForm}>Reset form</Button>
-              <Button type="submit" variant="accent" icon={Zap} loading={isSubmitting} disabled={isSubmitting} className="min-h-12 px-6">Save Quick Log</Button>
+              <Button type="submit" variant="accent" icon={Zap} loading={isSubmitting} disabled={isSubmitting} className="min-h-12 px-6">{hasPendingAttempt ? 'Retry Quick Log · same request' : 'Save Quick Log'}</Button>
             </div>
           </div>
+          </fieldset>
         </form>
 
         <aside className="space-y-4 xl:sticky xl:top-6 xl:self-start" aria-label="Quick Log summary">
@@ -342,17 +475,18 @@ function QuickLog() {
             </div>
             <div className="p-5">
               <h2 className="font-semibold text-ink">Your entry at a glance</h2>
-              <p className="mt-1 text-sm text-muted">{values.foodName.trim() || 'Your food will appear here'}</p>
+              <p className="mt-1 text-sm text-muted">{selectedFood?.name || 'Choose a catalog food'}</p>
               <div className="mt-4 space-y-3 border-t border-line pt-4 text-sm">
                 <div className="flex items-center justify-between gap-3"><span className="text-muted">Eating cue</span><span className="text-right font-medium text-ink">{selectedCueLabel ?? 'Choose a cue'}</span></div>
                 <div className="flex items-center justify-between gap-3"><span className="text-muted">Hunger level</span><span className="text-right font-medium text-ink">{values.hungerLevel ? `${values.hungerLevel} / 5` : 'Choose a level'}</span></div>
-                <div className="flex items-center justify-between gap-3"><span className="text-muted">Calories</span><span className="text-right font-medium text-ink">{caloriePreview === null ? 'Not provided' : `${caloriePreview} kcal`}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-muted">Portion</span><span className="text-right font-medium text-ink">{selectedFood ? `${values.quantity || '0'} × ${selectedFood.servingLabel}` : 'Choose a food'}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-muted">Calories</span><span className="text-right font-medium text-ink">{nutritionPreview ? `${Number.isInteger(nutritionPreview.calories) ? nutritionPreview.calories : nutritionPreview.calories.toFixed(1)} kcal` : '—'}</span></div>
               </div>
             </div>
           </Card>
           <Card className="flex gap-3 border border-line bg-cream/70 p-4 shadow-none">
             <Sparkles aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-panel" />
-            <p className="text-xs leading-5 text-muted">Your quick log will appear in Meal Log. Nutrition values you record will be included in the saved daily summary.</p>
+            <p className="text-xs leading-5 text-muted">This entry will appear in your Meal History.</p>
           </Card>
           <p className="flex items-start gap-2 px-1 text-[11px] leading-5 text-muted"><span className="mt-1 size-1.5 shrink-0 rounded-full bg-accent" /><span>Patterns are associations, not causes. This experience is not medical advice.</span></p>
         </aside>

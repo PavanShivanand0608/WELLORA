@@ -18,6 +18,11 @@ export interface SettingsApiResponse {
     fatG?: number | null
     fiberG?: number | null
     waterGoalMl?: number | null
+    recommendedWaterGoalMl?: number | null
+    waterGoalCustomized?: boolean
+    waterGoalStatus?: 'AVAILABLE' | 'INCOMPLETE'
+    waterGoalGuidance?: string | null
+    waterGoalConservative?: boolean
     objectives?: string[]
   }
   foodPreferences: {
@@ -66,6 +71,11 @@ export function mapSettingsFromApi(source: SettingsApiResponse): UserSettings {
       fatG: source.goals?.fatG ?? null,
       fiberG: source.goals?.fiberG ?? null,
       waterGoalMl: source.goals?.waterGoalMl ?? null,
+      recommendedWaterGoalMl: source.goals?.recommendedWaterGoalMl ?? null,
+      waterGoalCustomized: Boolean(source.goals?.waterGoalCustomized),
+      waterGoalStatus: source.goals?.waterGoalStatus ?? (source.goals?.recommendedWaterGoalMl ? 'AVAILABLE' : 'INCOMPLETE'),
+      waterGoalGuidance: source.goals?.waterGoalGuidance ?? null,
+      waterGoalConservative: Boolean(source.goals?.waterGoalConservative),
       objectives: source.goals?.objectives ?? [],
     },
     foodPreferences: {

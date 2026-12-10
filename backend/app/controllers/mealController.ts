@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import type { RequestHandler } from 'express'
+import type { AppConfig } from '../config/env.js'
 import { createMealForUser, deleteMealForUser, getMealForUser, listMealsForUser, replaceMealForUser } from '../services/mealService.js'
 import { summarizeMealsForUser } from '../services/nutritionService.js'
 import { AppError, ValidationAppError } from '../utils/AppError.js'
@@ -34,7 +35,8 @@ export const listMealsController: RequestHandler = async (request, response) => 
 
 export const mealSummaryController: RequestHandler = async (request, response) => {
   const dates = parseQuery(mealSummaryQuerySchema, request.query)
-  response.status(200).json({ summary: await summarizeMealsForUser(getUserId(request), dates) })
+  const config = request.app.locals.config as AppConfig | undefined
+  response.status(200).json({ summary: await summarizeMealsForUser(getUserId(request), dates, Boolean(config?.postgres)) })
 }
 
 export const getMealController: RequestHandler<{ id: string }> = async (request, response) => {
