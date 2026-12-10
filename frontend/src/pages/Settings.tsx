@@ -2,10 +2,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Bell,
   Check,
-  CircleHelp,
   LockKeyhole,
   LogOut,
-  Moon,
   RotateCcw,
   ShieldCheck,
   Sprout,
@@ -16,7 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { copyUserSettings } from '../api/mock/settings'
-import { Badge, Button, Card, Chip, Input } from '../components/ui'
+import { Button, Card, Chip, Input } from '../components/ui'
 import { useSettings } from '../context/SettingsContext'
 import { validateUserSettings, parseCommaSeparatedList } from '../lib/settings'
 import type {
@@ -242,11 +240,11 @@ function Settings() {
     }
   }
 
-  const goalInputs: Array<{ key: keyof Pick<WellnessGoals, 'calories' | 'proteinG' | 'carbsG' | 'fatG'>; label: string; unit: string; errorKey: keyof SettingsFieldErrors }> = [
-    { key: 'calories', label: 'Daily calorie goal', unit: 'kcal', errorKey: 'goals.calories' },
-    { key: 'proteinG', label: 'Protein goal', unit: 'g', errorKey: 'goals.proteinG' },
-    { key: 'carbsG', label: 'Carbohydrate goal', unit: 'g', errorKey: 'goals.carbsG' },
-    { key: 'fatG', label: 'Fat goal', unit: 'g', errorKey: 'goals.fatG' },
+  const goalInputs: Array<{ key: keyof Pick<WellnessGoals, 'calories' | 'proteinG' | 'carbsG' | 'fatG'>; label: string; unit: string; errorKey: keyof SettingsFieldErrors; max: number }> = [
+    { key: 'calories', label: 'Daily calorie goal', unit: 'kcal', errorKey: 'goals.calories', max: 100_000 },
+    { key: 'proteinG', label: 'Protein goal', unit: 'g', errorKey: 'goals.proteinG', max: 10_000 },
+    { key: 'carbsG', label: 'Carbohydrate goal', unit: 'g', errorKey: 'goals.carbsG', max: 10_000 },
+    { key: 'fatG', label: 'Fat goal', unit: 'g', errorKey: 'goals.fatG', max: 10_000 },
   ]
 
   function objectiveChoice(objective: string): ReactNode {
@@ -266,9 +264,8 @@ function Settings() {
     <main className="min-w-0 space-y-6 sm:space-y-8">
       <header className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.17em] text-muted">Your account & preferences</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-[-0.04em] text-ink sm:text-4xl">Settings</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted sm:text-base">Make WELLORA feel more like your own space. Your profile and preferences are saved to your account.</p>
+          <h1 className="text-3xl font-semibold tracking-[-0.04em] text-ink sm:text-4xl">Profile &amp; settings</h1>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted sm:text-base">Manage your profile, daily goals, and preferences.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button form="settings-form" type="submit" variant="dark" disabled={!isDirty || isSettingsLoading || isSaving || Boolean(settingsError)} loading={isSaving} icon={Check}>Save changes</Button>
@@ -284,16 +281,18 @@ function Settings() {
         <Card className="p-4 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <SectionHeading icon={UserRound} title="Profile" description="Your account identity and personal profile details." />
-            <Button type="button" variant="light" icon={UserRound} onClick={() => setProfileEditing((editing) => !editing)} aria-pressed={profileEditing}>
-              {profileEditing ? 'Done editing profile' : 'Edit profile'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="light" icon={UserRound} onClick={() => setProfileEditing((editing) => !editing)} aria-pressed={profileEditing}>
+                {profileEditing ? 'Done editing profile' : 'Edit profile'}
+              </Button>
+              <Button type="button" variant="light" onClick={() => navigate('/onboarding')}>Health assessment</Button>
+            </div>
           </div>
           <div className="mt-6 flex flex-col gap-5 sm:flex-row sm:items-center">
             <div className="flex items-center gap-4">
               <span aria-label={`${initialsFor(draft.profile.fullName)} profile avatar`} role="img" className="grid size-16 shrink-0 place-items-center rounded-full border-4 border-white bg-accent-soft text-lg font-semibold text-ink shadow-soft sm:size-[4.5rem]">{initialsFor(draft.profile.fullName)}</span>
-              <div><p className="font-semibold text-ink">{draft.profile.fullName || 'Your name'}</p><Badge variant="neutral" className="mt-1.5">Authenticated account</Badge></div>
+              <div><p className="font-semibold text-ink">{draft.profile.fullName || 'Your name'}</p><p className="mt-1 text-xs text-muted">{draft.profile.email}</p></div>
             </div>
-            <p className="max-w-lg text-xs leading-5 text-muted">Your name and personal profile details are saved with your account. Email is read-only here.</p>
           </div>
 
           <fieldset disabled={!profileEditing} className="mt-6 grid min-w-0 gap-4 sm:grid-cols-2">
@@ -312,11 +311,11 @@ function Settings() {
         </Card>
 
         <Card className="p-4 sm:p-6">
-          <SectionHeading icon={Sprout} title="Wellness goals" description="These are optional preferences you configure, not medical prescriptions." />
+          <SectionHeading icon={Sprout} title="Daily nutrition goals" description="Set optional daily calorie and macro targets." />
           <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {goalInputs.map(({ errorKey, key, label, unit }) => (
+            {goalInputs.map(({ errorKey, key, label, unit, max }) => (
               <div key={key} className="min-w-0">
-                <Input id={`goal-${key}`} label={label} name={key} type="number" min="1" step="any" value={draft.goals[key] ?? ''} onChange={(event) => updateGoals(key, event.target.value === '' ? null : Number(event.target.value))} error={errors[errorKey]} variant="light" trailingAction={<span className="text-xs text-muted">{unit}</span>} />
+                <Input id={`goal-${key}`} label={label} name={key} type="number" min="1" max={max} step="any" value={draft.goals[key] ?? ''} onChange={(event) => updateGoals(key, event.target.value === '' ? null : Number(event.target.value))} error={errors[errorKey]} variant="light" trailingAction={<span className="text-xs text-muted">{unit}</span>} />
               </div>
             ))}
           </div>
@@ -392,41 +391,30 @@ function Settings() {
             <Input id="settings-timezone" label="Time zone" value={draft.applicationPreferences.timezone} onChange={(event) => updateApplicationPreferences('timezone', event.target.value)} placeholder="Asia/Kolkata" error={errors['applicationPreferences.timezone']} variant="light" />
             <p className="mt-1 text-xs text-muted">Use an IANA time zone such as Asia/Kolkata or America/Los_Angeles.</p>
           </div>
-          <div className="mt-5 flex items-start gap-3 rounded-tile border border-line bg-cream/70 p-4">
-            <Moon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-panel" />
-            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold text-ink">Theme</p><Badge variant="neutral">Light theme</Badge></div><p className="mt-1 text-xs leading-5 text-muted">WELLORA currently supports its light theme only. A dark theme is not available to select.</p></div>
-          </div>
           <Button type="button" variant="light" icon={RotateCcw} className="mt-5" onClick={resetPreferences}>Reset food and app preferences</Button>
         </Card>
       </form>
 
       <Card className="p-4 sm:p-6">
-        <SectionHeading icon={ShieldCheck} title="Account & privacy" description="Account tools prepared for a future connected service." />
+        <SectionHeading icon={ShieldCheck} title="Account &amp; security" description="Review your account details, reset your password, or sign out." />
         <div className="mt-5 grid gap-5 xl:grid-cols-2">
           <section className="rounded-card border border-line bg-screen p-4 sm:p-5" aria-labelledby="account-info-title">
-            <h3 id="account-info-title" className="text-sm font-semibold text-ink">Account information</h3>
-            <p className="mt-1 text-xs leading-5 text-muted">Identity loaded from the authenticated account API.</p>
+            <h3 id="account-info-title" className="text-sm font-semibold text-ink">Account details</h3>
             <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
               <div><dt className="text-xs text-muted">Profile name</dt><dd className="mt-1 font-medium text-ink">{settings.profile.fullName}</dd></div>
               <div><dt className="text-xs text-muted">Email address</dt><dd className="mt-1 break-all font-medium text-ink">{settings.profile.email}</dd></div>
-              <div><dt className="text-xs text-muted">Account created</dt><dd className="mt-1 font-medium text-ink">{user ? new Date(user.createdAt).toLocaleDateString() : '—'}</dd></div>
+              <div><dt className="text-xs text-muted">Member since</dt><dd className="mt-1 font-medium text-ink">{user ? new Date(user.createdAt).toLocaleDateString() : '—'}</dd></div>
             </dl>
-            <p className="mt-4 rounded-tile border border-line bg-surface p-3 text-xs leading-5 text-muted">Profile and preference changes are stored for this authenticated account.</p>
             {accountError ? <p role="alert" className="mt-3 text-xs text-ink">{accountError}</p> : null}
             <Button type="button" variant="light" icon={LogOut} className="mt-4" loading={isAccountActionPending} onClick={() => void handleSignOut()}>Sign out</Button>
           </section>
 
           <section className="rounded-card border border-line bg-screen p-4 sm:p-5" aria-labelledby="change-password-title">
-            <div className="flex items-start gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface text-panel"><LockKeyhole aria-hidden="true" className="size-4" /></span><div><h3 id="change-password-title" className="text-sm font-semibold text-ink">Password reset</h3><p className="mt-1 text-xs leading-5 text-muted">Reset tokens expire after 15 minutes and are stored as hashes. Email delivery is not configured, so no message can be sent and no password will change from this action.</p></div></div>
-            <Button type="button" variant="light" icon={LockKeyhole} className="mt-4" disabled={isAccountActionPending} loading={isAccountActionPending} onClick={() => void handleResetRequest()}>Prepare reset request</Button>
+            <div className="flex items-start gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface text-panel"><LockKeyhole aria-hidden="true" className="size-4" /></span><div><h3 id="change-password-title" className="text-sm font-semibold text-ink">Password reset</h3><p className="mt-1 text-xs leading-5 text-muted">Create a password reset request for your account.</p></div></div>
+            <Button type="button" variant="light" icon={LockKeyhole} className="mt-4" disabled={isAccountActionPending} loading={isAccountActionPending} onClick={() => void handleResetRequest()}>Request password reset</Button>
             {accountMessage ? <p role="status" className="mt-3 rounded-tile border border-line bg-surface px-3 py-2 text-xs leading-5 text-ink">{accountMessage}</p> : null}
             {accountError ? <p role="alert" className="mt-3 rounded-tile border border-accent bg-accent-soft/60 px-3 py-2 text-xs leading-5 text-ink">{accountError}</p> : null}
           </section>
-        </div>
-
-        <div className="mt-5 flex items-start gap-3 rounded-tile border border-line bg-cream/70 p-4">
-          <CircleHelp aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-panel" />
-          <p className="text-xs leading-5 text-muted"><span className="font-semibold text-ink">Privacy and data state.</span> Authentication identity is verified by the API and carried in a short-lived HttpOnly cookie. Profile and preference updates are stored against that authenticated account. Password reset email delivery is not configured.</p>
         </div>
       </Card>
     </main>

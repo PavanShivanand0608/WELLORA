@@ -1,9 +1,11 @@
 import mongoose, { type PipelineStage } from 'mongoose'
-import { Meal, UserSettings } from '../models/index.js'
+import { Meal } from '../models/index.js'
 import type { MealListQuery } from '../validators/meal.js'
 import type { RangeAnalyticsQuery } from '../validators/analytics.js'
 import { listMealsForUser } from './mealService.js'
 import { summarizeMealsForUser } from './nutritionService.js'
+import { getNutritionGoalValues } from './healthGoalsService.js'
+import { requirePostgresPool } from '../repositories/postgres/usersRepository.js'
 
 const DAY_MS = 86_400_000
 const nutritionFields = [
@@ -56,16 +58,6 @@ function startOfDateInTimezone(dateKey: string, timezone: string): Date {
   return new Date(guess)
 }
 
-function configuredGoals(settings: { goals?: Record<string, unknown> } | null) {
-  const source = settings?.goals ?? {}
-  const goals: Record<string, number> = {}
-  for (const field of ['calories', 'proteinG', 'carbsG', 'fatG'] as const) {
-    const value = source[field]
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) goals[field] = value
-  }
-  return goals
-}
-
 function nutritionJoinStages(): PipelineStage[] {
   return [
     { $lookup: {
@@ -78,13 +70,13 @@ function nutritionJoinStages(): PipelineStage[] {
   ]
 }
 
-export async function getDashboardAnalytics(userId: string, dateKey: string, timezone: string) {
+export async function getDashboardAnalytics(userId: string, dateKey: string, timezone: string, postgresGoalsEnabled = false) {
   const start = startOfDateInTimezone(dateKey, timezone)
   const endExclusive = startOfDateInTimezone(shiftDateKey(dateKey, 1), timezone)
   const bounds = { startDate: start.toISOString(), endDate: new Date(endExclusive.getTime() - 1).toISOString() }
   const listQuery: MealListQuery = { ...bounds, page: 1, limit: 100, sort: 'desc' }
   const [summary, list] = await Promise.all([
-    summarizeMealsForUser(userId, bounds),
+    summarizeMealsForUser(userId, bounds, postgresGoalsEnabled),
     listMealsForUser(userId, listQuery),
   ])
   const remaining = {
@@ -99,6 +91,7 @@ export async function getDashboardAnalytics(userId: string, dateKey: string, tim
     summary: { ...summary, remaining },
     meals: list.meals,
     mealListPagination: list.pagination,
+    dataSources: { meals: 'MONGODB', nutritionGoals: postgresGoalsEnabled ? 'POSTGRESQL' : 'MONGODB' },
   }
 }
 
@@ -137,19 +130,19 @@ function dailyNumber(total: unknown, count: unknown) {
   return typeof count === 'number' && count > 0 && typeof total === 'number' ? total : null
 }
 
-export async function getNutritionTrends(userId: string, query: RangeAnalyticsQuery) {
+export async function getNutritionTrends(userId: string, query: RangeAnalyticsQuery, postgresGoalsEnabled = false) {
   const period = resolveRange(query)
   const start = startOfDateInTimezone(period.startDate, period.timezone)
   const endExclusive = startOfDateInTimezone(shiftDateKey(period.endDate, 1), period.timezone)
   const match = { userId: new mongoose.Types.ObjectId(userId), loggedAt: { $gte: start, $lt: endExclusive } }
-  const [aggregates, settings] = await Promise.all([
+  const [aggregates, configuredGoals] = await Promise.all([
     Meal.aggregate([
       { $match: match },
       ...nutritionJoinStages(),
       { $set: { day: { $dateTrunc: { date: '$loggedAt', unit: 'day', timezone: period.timezone } } } },
       ...nutritionGroupStages(),
     ]),
-    UserSettings.findOne({ userId }).select('goals').lean(),
+    getNutritionGoalValues(userId, postgresGoalsEnabled),
   ])
   const byDate = new Map<string, Record<string, unknown>>()
   for (const row of aggregates) byDate.set(dateKeyInTimezone(row._id as Date, period.timezone), row)
@@ -169,7 +162,11 @@ export async function getNutritionTrends(userId: string, query: RangeAnalyticsQu
   })
   return {
     period: { startDate: period.startDate, endDate: period.endDate, timezone: period.timezone, dayCount: period.range },
-    goals: configuredGoals(settings as { goals?: Record<string, unknown> } | null),
+    goals: Object.fromEntries(['calories', 'proteinG', 'carbsG', 'fatG'].flatMap((field) => {
+      const value = configuredGoals.goals[field as keyof typeof configuredGoals.goals]
+      return value == null ? [] : [[field, value]]
+    })),
+    dataSources: { meals: 'MONGODB', nutritionGoals: configuredGoals.source },
     days,
   }
 }
@@ -303,7 +300,30 @@ function currentAnalyticsFacet(): PipelineStage.Facet['$facet'] {
   }
 }
 
-export async function getPatternsAnalytics(userId: string, query: RangeAnalyticsQuery) {
+function smartCueKey(eatingCue: string | null, eatingCueDetail: string | null): string | null {
+  if (eatingCueDetail) return eatingCueDetail
+  if (eatingCue === 'HUNGRY') return 'PHYSICAL_HUNGER'
+  if (eatingCue === 'CRAVING') return 'CRAVINGS'
+  if (eatingCue === 'OVERATE' || eatingCue === 'JUST_BECAUSE') return 'OTHER'
+  return null
+}
+
+function smartDaypart(localHour: number): string {
+  if (localHour < 5) return 'Overnight'
+  if (localHour < 11) return 'Morning'
+  if (localHour < 15) return 'Midday'
+  if (localHour < 18) return 'Afternoon'
+  if (localHour < 22) return 'Evening'
+  return 'Late night'
+}
+
+function incrementBucket(list: Array<{ _id: unknown; count: number }>, key: string | number) {
+  const match = list.find((item) => String(item._id) === String(key))
+  if (match) match.count += 1
+  else list.push({ _id: key, count: 1 })
+}
+
+export async function getPatternsAnalytics(userId: string, query: RangeAnalyticsQuery, postgresEnabled = false) {
   const period = resolveRange(query)
   const previousEndDate = shiftDateKey(period.startDate, -1)
   const previousStartDate = shiftDateKey(previousEndDate, -period.range + 1)
@@ -326,23 +346,165 @@ export async function getPatternsAnalytics(userId: string, query: RangeAnalytics
   ])
 
   const current = currentRows[0] ?? {}
-  const summary = summaryValues(current.summary ?? [])
-  const previous = summaryValues(previousRows)
-  const cueDistribution = outputCount(current.cues, summary.cueTaggedCount, cueLabels)
-  const hungerDistribution = outputCount(current.hunger, summary.hungerCount, hungerLabels)
-  const mealCategoryDistribution = outputCount(current.categories, summary.mealCount, categoryLabels)
-  const daypartDistribution = outputCount(current.dayparts, summary.mealCount)
-  const unplannedDaypartDistribution = outputCount(current.unplannedDayparts, summary.unplannedCount)
-  const firstHunger = (current.daily ?? []).find((day: { averageHunger: number | null }) => day.averageHunger !== null)?.averageHunger ?? null
-  const lastHunger = [...(current.daily ?? [])].reverse().find((day: { averageHunger: number | null }) => day.averageHunger !== null)?.averageHunger ?? null
-  const moodBeforeDistribution = outputCount(current.moodsBefore, summary.moodBeforeCount)
-  const moodAfterDistribution = outputCount(current.moodsAfter, summary.moodAfterCount)
+  type SummaryBucket = {
+    mealCount: number
+    unplannedCount: number
+    cueTaggedCount: number
+    hungerCount: number
+    hungerTotal: number
+    moodBeforeCount: number
+    moodAfterCount: number
+    moodTransitionCount: number
+    moodSameCount: number
+  }
+  const summaryRow: SummaryBucket = {
+    mealCount: 0, unplannedCount: 0, cueTaggedCount: 0, hungerCount: 0, hungerTotal: 0,
+    moodBeforeCount: 0, moodAfterCount: 0, moodTransitionCount: 0, moodSameCount: 0,
+    ...(current.summary?.[0] as Partial<SummaryBucket> | undefined),
+  }
+  const previousRow: SummaryBucket = {
+    mealCount: 0, unplannedCount: 0, cueTaggedCount: 0, hungerCount: 0, hungerTotal: 0,
+    moodBeforeCount: 0, moodAfterCount: 0, moodTransitionCount: 0, moodSameCount: 0,
+    ...(previousRows[0] as Partial<SummaryBucket> | undefined),
+  }
+
+  const cues = [...(current.cues ?? [])] as Array<{ _id: unknown; count: number }>
+  const hunger = [...(current.hunger ?? [])] as Array<{ _id: unknown; count: number }>
+  const categories = [...(current.categories ?? [])] as Array<{ _id: unknown; count: number }>
+  const unplannedCategories = [...(current.unplannedCategories ?? [])] as Array<{ _id: unknown; count: number }>
+  const dayparts = [...(current.dayparts ?? [])] as Array<{ _id: unknown; count: number }>
+  const unplannedDayparts = [...(current.unplannedDayparts ?? [])] as Array<{ _id: unknown; count: number }>
+  const hourCounts = new Map<number, number>()
+  for (const row of (current.commonHours ?? []) as Array<{ _id: number; count: number }>) {
+    hourCounts.set(row._id, row.count)
+  }
+  const moodsBefore = [...(current.moodsBefore ?? [])] as Array<{ _id: unknown; count: number }>
+  const moodsAfter = [...(current.moodsAfter ?? [])] as Array<{ _id: unknown; count: number }>
+  const cueMoods = [...(current.cueMoods ?? [])] as Array<{ _id: { cue: string; mood: string }; count: number }>
+  const dailyMap = new Map<string, { mealCount: number; regularCount: number; unplannedCount: number; cueCount: number; hungerTotal: number; hungerCount: number }>()
+  for (const day of (current.daily ?? []) as Array<{ _id: Date; mealCount: number; regularCount: number; unplannedCount: number; cueCount: number; averageHunger: number | null }>) {
+    const key = dateKeyInTimezone(day._id, period.timezone)
+    dailyMap.set(key, {
+      mealCount: day.mealCount ?? 0,
+      regularCount: day.regularCount ?? 0,
+      unplannedCount: day.unplannedCount ?? 0,
+      cueCount: day.cueCount ?? 0,
+      hungerTotal: day.averageHunger != null ? day.averageHunger : 0,
+      hungerCount: day.averageHunger != null ? 1 : 0,
+    })
+  }
+
+  if (postgresEnabled) {
+    try {
+      const pool = requirePostgresPool()
+      const pgUser = await pool.query<{ user_id: string }>('SELECT user_id FROM public.users WHERE mongo_user_id = $1', [userId])
+      const relationalUserId = pgUser.rows[0]?.user_id
+      if (relationalUserId) {
+        const smartRows = await pool.query<{
+          meal_type: string
+          log_type: string
+          logged_at: Date
+          local_date: string
+          local_hour: number
+          eating_cue: string | null
+          eating_cue_detail: string | null
+          hunger_level: number | null
+          mood_before: string | null
+          mood_after: string | null
+        }>(
+          `SELECT meal_type, log_type, logged_at,
+                  to_char(logged_at AT TIME ZONE $4, 'YYYY-MM-DD') AS local_date,
+                  EXTRACT(HOUR FROM (logged_at AT TIME ZONE $4))::int AS local_hour,
+                  eating_cue, eating_cue_detail, hunger_level, mood_before, mood_after
+           FROM public.meal_groups
+           WHERE user_id = $1 AND deleted_at IS NULL AND logged_at >= $2::timestamptz AND logged_at < $3::timestamptz`,
+          [relationalUserId, previousStart.toISOString(), currentEnd.toISOString(), period.timezone],
+        )
+        for (const row of smartRows.rows) {
+          const ts = new Date(row.logged_at).getTime()
+          const cueKey = smartCueKey(row.eating_cue, row.eating_cue_detail)
+          const moodBeforeKey = (row.mood_before ?? '').trim().toLowerCase()
+          const moodAfterKey = (row.mood_after ?? '').trim().toLowerCase()
+          const isUnplanned = row.log_type === 'UNPLANNED'
+          const validHunger = typeof row.hunger_level === 'number' && row.hunger_level >= 1 && row.hunger_level <= 5 ? row.hunger_level : null
+
+          if (ts < currentStart.getTime()) {
+            previousRow.mealCount += 1
+            if (isUnplanned) previousRow.unplannedCount += 1
+            if (cueKey) previousRow.cueTaggedCount += 1
+            continue
+          }
+
+          summaryRow.mealCount += 1
+          if (isUnplanned) summaryRow.unplannedCount += 1
+          if (cueKey) summaryRow.cueTaggedCount += 1
+          if (validHunger !== null) {
+            summaryRow.hungerCount += 1
+            summaryRow.hungerTotal += validHunger
+            incrementBucket(hunger, validHunger)
+          }
+          if (moodBeforeKey) {
+            summaryRow.moodBeforeCount += 1
+            incrementBucket(moodsBefore, moodBeforeKey)
+          }
+          if (moodAfterKey) {
+            summaryRow.moodAfterCount += 1
+            incrementBucket(moodsAfter, moodAfterKey)
+          }
+          if (moodBeforeKey && moodAfterKey) {
+            summaryRow.moodTransitionCount += 1
+            if (moodBeforeKey === moodAfterKey) summaryRow.moodSameCount += 1
+          }
+
+          incrementBucket(categories, row.meal_type)
+          if (isUnplanned) incrementBucket(unplannedCategories, row.meal_type)
+          const dp = smartDaypart(Number(row.local_hour))
+          incrementBucket(dayparts, dp)
+          if (isUnplanned) incrementBucket(unplannedDayparts, dp)
+          if (cueKey) incrementBucket(cues, cueKey)
+          if (cueKey && moodBeforeKey) {
+            const match = cueMoods.find((item) => item._id.cue === cueKey && item._id.mood === moodBeforeKey)
+            if (match) match.count += 1
+            else cueMoods.push({ _id: { cue: cueKey, mood: moodBeforeKey }, count: 1 })
+          }
+          const hr = Number(row.local_hour)
+          hourCounts.set(hr, (hourCounts.get(hr) ?? 0) + 1)
+
+          const dayBucket = dailyMap.get(row.local_date) ?? { mealCount: 0, regularCount: 0, unplannedCount: 0, cueCount: 0, hungerTotal: 0, hungerCount: 0 }
+          dayBucket.mealCount += 1
+          if (isUnplanned) dayBucket.unplannedCount += 1
+          else dayBucket.regularCount += 1
+          if (cueKey) dayBucket.cueCount += 1
+          if (validHunger !== null) {
+            dayBucket.hungerTotal += validHunger
+            dayBucket.hungerCount += 1
+          }
+          dailyMap.set(row.local_date, dayBucket)
+        }
+      }
+    } catch {
+      // Leave MongoDB pattern analytics intact if PostgreSQL is unavailable.
+    }
+  }
+
+  const sortBuckets = (list: Array<{ _id: unknown; count: number }>) =>
+    [...list].sort((a, b) => b.count - a.count || String(a._id).localeCompare(String(b._id)))
+
+  const summary = summaryValues([summaryRow])
+  const previous = summaryValues([previousRow])
+  const cueDistribution = outputCount(sortBuckets(cues), summary.cueTaggedCount, cueLabels)
+  const hungerDistribution = outputCount(sortBuckets(hunger), summary.hungerCount, hungerLabels)
+  const mealCategoryDistribution = outputCount(sortBuckets(categories), summary.mealCount, categoryLabels)
+  const daypartDistribution = outputCount(sortBuckets(dayparts), summary.mealCount)
+  const unplannedDaypartDistribution = outputCount(sortBuckets(unplannedDayparts), summary.unplannedCount)
+  const moodBeforeDistribution = outputCount(sortBuckets(moodsBefore), summary.moodBeforeCount)
+  const moodAfterDistribution = outputCount(sortBuckets(moodsAfter), summary.moodAfterCount)
   const mostCommon = hungerDistribution.filter((item) => item.count > 0)
   const maxHungerCount = Math.max(0, ...mostCommon.map((item) => item.count))
   const topHunger = mostCommon.filter((item) => item.count === maxHungerCount)
   const dailyTrend = Array.from({ length: period.range }, (_, index) => {
     const dateKey = shiftDateKey(period.startDate, index)
-    const row = (current.daily ?? []).find((day: { _id: Date }) => dateKeyInTimezone(day._id, period.timezone) === dateKey)
+    const row = dailyMap.get(dateKey)
     const date = new Date(`${dateKey}T12:00:00Z`)
     return {
       dateKey,
@@ -351,20 +513,27 @@ export async function getPatternsAnalytics(userId: string, query: RangeAnalytics
       regularCount: row?.regularCount ?? 0,
       unplannedCount: row?.unplannedCount ?? 0,
       cueCount: row?.cueCount ?? 0,
-      averageHunger: row?.averageHunger ?? null,
+      averageHunger: row && row.hungerCount > 0 ? row.hungerTotal / row.hungerCount : null,
     }
   })
-  const cueMoodAssociations = (current.cueMoods ?? []).map((row: { _id: { cue: string; mood: string }; count: number }) => ({
-    cue: row._id.cue,
-    cueLabel: cueLabels[row._id.cue] ?? readable(row._id.cue),
-    mood: readable(row._id.mood),
-    count: row.count,
-  }))
-  const commonHours = (current.commonHours ?? []).map((row: { _id: number; count: number }) => ({
-    hour: row._id,
-    label: new Intl.DateTimeFormat('en', { hour: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 1, row._id))),
-    count: row.count,
-  }))
+  const firstHunger = dailyTrend.find((day) => day.averageHunger !== null)?.averageHunger ?? null
+  const lastHunger = [...dailyTrend].reverse().find((day) => day.averageHunger !== null)?.averageHunger ?? null
+  const cueMoodAssociations = [...cueMoods]
+    .sort((a, b) => b.count - a.count)
+    .map((row) => ({
+      cue: row._id.cue,
+      cueLabel: cueLabels[row._id.cue] ?? readable(row._id.cue),
+      mood: readable(row._id.mood),
+      count: row.count,
+    }))
+  const commonHours = Array.from(hourCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(0, 5)
+    .map(([hour, count]) => ({
+      hour,
+      label: new Intl.DateTimeFormat('en', { hour: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, 0, 1, hour))),
+      count,
+    }))
   return {
     range: period.range,
     startDate: period.startDate,
@@ -385,7 +554,7 @@ export async function getPatternsAnalytics(userId: string, query: RangeAnalytics
     cueDistribution,
     hungerDistribution,
     mealCategoryDistribution,
-    unplannedCategoryDistribution: outputCount(current.unplannedCategories, summary.unplannedCount, categoryLabels),
+    unplannedCategoryDistribution: outputCount(sortBuckets(unplannedCategories), summary.unplannedCount, categoryLabels),
     daypartDistribution,
     unplannedDaypartDistribution,
     commonHours,

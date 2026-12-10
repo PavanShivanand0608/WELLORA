@@ -1,6 +1,7 @@
 import mongoose, { type PipelineStage } from 'mongoose'
-import { Meal, UserSettings } from '../models/index.js'
+import { Meal } from '../models/index.js'
 import { Nutrition } from '../models/Nutrition.js'
+import { getNutritionGoalValues } from './healthGoalsService.js'
 
 const nutritionFields = ['calories', 'proteinG', 'carbsG', 'fatG', 'fiberG', 'sugarG', 'sodiumMg'] as const
 export type NutritionField = typeof nutritionFields[number]
@@ -65,7 +66,7 @@ function dateMatch(date: string | undefined, startDate: string | undefined, endD
   return undefined
 }
 
-export async function summarizeMealsForUser(userId: string, dates: { date?: string; startDate?: string; endDate?: string }): Promise<MealNutritionSummary> {
+export async function summarizeMealsForUser(userId: string, dates: { date?: string; startDate?: string; endDate?: string }, postgresGoalsEnabled = false): Promise<MealNutritionSummary> {
   const loggedAt = dateMatch(dates.date, dates.startDate, dates.endDate)
   const match = { userId: new mongoose.Types.ObjectId(userId), ...(loggedAt ? { loggedAt } : {}) }
   const pipeline: PipelineStage[] = [
@@ -89,18 +90,19 @@ export async function summarizeMealsForUser(userId: string, dates: { date?: stri
     } },
   ]
   const [aggregate] = await Meal.aggregate(pipeline)
-  const settings = await UserSettings.findOne({ userId }).select('goals').lean()
+  const configured = await getNutritionGoalValues(userId, postgresGoalsEnabled)
   const numericAggregate = (total: unknown, average: unknown, recordedCount: unknown): NutritionAggregate => ({
     total: typeof total === 'number' && Number(recordedCount) > 0 ? total : null,
     average: typeof average === 'number' ? average : null,
     recordedCount: typeof recordedCount === 'number' ? recordedCount : 0,
   })
   const item = (total: string, average: string, count: string) => numericAggregate(aggregate?.[total], aggregate?.[average], aggregate?.[count])
-  const goals: MealNutritionSummary['goals'] = {}
-  if (settings?.goals?.calories != null) goals.calories = settings.goals.calories
-  if (settings?.goals?.proteinG != null) goals.proteinG = settings.goals.proteinG
-  if (settings?.goals?.carbsG != null) goals.carbsG = settings.goals.carbsG
-  if (settings?.goals?.fatG != null) goals.fatG = settings.goals.fatG
+  const goals: MealNutritionSummary['goals'] = {
+    ...(configured.goals.calories != null ? { calories: configured.goals.calories } : {}),
+    ...(configured.goals.proteinG != null ? { proteinG: configured.goals.proteinG } : {}),
+    ...(configured.goals.carbsG != null ? { carbsG: configured.goals.carbsG } : {}),
+    ...(configured.goals.fatG != null ? { fatG: configured.goals.fatG } : {}),
+  }
   return {
     mealCount: typeof aggregate?.mealCount === 'number' ? aggregate.mealCount : 0,
     regularMealCount: typeof aggregate?.regularMealCount === 'number' ? aggregate.regularMealCount : 0,

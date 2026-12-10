@@ -15,7 +15,7 @@ export function useUserSettings() {
   return useQuery({
     queryKey: settingsQueryKeys.user(user?.id),
     queryFn: fetchSettings,
-    enabled: Boolean(user),
+    enabled: Boolean(user) && user?.role !== 'admin',
     staleTime: 30_000,
   })
 }

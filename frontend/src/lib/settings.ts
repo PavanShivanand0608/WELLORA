@@ -25,14 +25,15 @@ export function validateUserSettings(settings: UserSettings): SettingsFieldError
     errors['profile.weightKg'] = 'Enter a weight between 1 and 500 kg.'
   }
 
-  const goalsToValidate: Array<{ key: keyof SettingsFieldErrors; value: number | null; label: string }> = [
-    { key: 'goals.calories', value: goals.calories, label: 'Daily calorie goal' },
-    { key: 'goals.proteinG', value: goals.proteinG, label: 'Protein goal' },
-    { key: 'goals.carbsG', value: goals.carbsG, label: 'Carbohydrate goal' },
-    { key: 'goals.fatG', value: goals.fatG, label: 'Fat goal' },
+  const goalsToValidate: Array<{ key: keyof SettingsFieldErrors; value: number | null; label: string; max: number }> = [
+    { key: 'goals.calories', value: goals.calories, label: 'Daily calorie goal', max: 100_000 },
+    { key: 'goals.proteinG', value: goals.proteinG, label: 'Protein goal', max: 10_000 },
+    { key: 'goals.carbsG', value: goals.carbsG, label: 'Carbohydrate goal', max: 10_000 },
+    { key: 'goals.fatG', value: goals.fatG, label: 'Fat goal', max: 10_000 },
   ]
   for (const goal of goalsToValidate) {
     if (goal.value !== null && (!Number.isFinite(goal.value) || goal.value <= 0)) errors[goal.key] = `${goal.label} must be greater than zero.`
+    else if (goal.value !== null && goal.value > goal.max) errors[goal.key] = `${goal.label} must not exceed ${goal.max.toLocaleString()}.`
   }
 
   if (preferences.notificationsEnabled && preferences.mealReminderEnabled && !validTime.test(preferences.mealReminderTime)) {

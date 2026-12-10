@@ -19,6 +19,11 @@ export const dashboardAnalyticsQuerySchema = z.strictObject({
   timezone,
 })
 
+export const personalizedNutritionQuerySchema = z.strictObject({
+  date: dateKey.optional(),
+  rangeDays: z.coerce.number().int().refine((v): v is 1 | 7 | 30 => v === 1 || v === 7 || v === 30, 'rangeDays must be 1, 7, or 30.').default(1),
+})
+
 const rangeQuerySchema = z.strictObject({
   range: z.enum(['7', '30', '90']).optional(),
   startDate: dateKey.optional(),

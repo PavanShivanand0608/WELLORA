@@ -9,7 +9,7 @@ export interface UserProfile {
   gender: GenderOption
   heightCm: number | null
   weightKg: number | null
-  activityLevel?: 'LOW' | 'MODERATE' | 'HIGH' | null
+  activityLevel?: 'LOW' | 'MODERATE' | 'HIGH' | 'SEDENTARY' | 'LIGHTLY_ACTIVE' | 'MODERATELY_ACTIVE' | 'VERY_ACTIVE' | 'EXTRA_ACTIVE' | null
 }
 
 export interface WellnessGoals {
@@ -18,6 +18,12 @@ export interface WellnessGoals {
   carbsG: number | null
   fatG: number | null
   fiberG?: number | null
+  waterGoalMl?: number | null
+  recommendedWaterGoalMl?: number | null
+  waterGoalCustomized?: boolean
+  waterGoalStatus?: 'AVAILABLE' | 'INCOMPLETE'
+  waterGoalGuidance?: string | null
+  waterGoalConservative?: boolean
   objectives: string[]
 }
 
@@ -44,6 +50,13 @@ export interface UserSettings {
   goals: WellnessGoals
   foodPreferences: FoodPreferences
   applicationPreferences: ApplicationPreferences
+  dataSources?: {
+    authentication: 'MONGODB'
+    profile: 'MONGODB'
+    nutritionGoals: 'MONGODB' | 'POSTGRESQL'
+    foodPreferences: 'MONGODB'
+    applicationPreferences: 'MONGODB'
+  }
 }
 
 export type SettingsFieldErrors = Partial<Record<

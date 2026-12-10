@@ -7,6 +7,7 @@ import type { MealNutritionSummary } from './meals'
 export interface DashboardAnalytics {
   date: string
   timezone: string
+  dataSources?: { meals: 'MONGODB' | 'POSTGRESQL'; nutritionGoals: 'MONGODB' | 'POSTGRESQL' }
   summary: MealNutritionSummary & {
     regularMealCount: number
     unplannedMealCount: number
@@ -28,6 +29,7 @@ export interface NutritionTrendDay {
 export interface NutritionTrends {
   period: { startDate: string; endDate: string; timezone: string; dayCount: number }
   goals: { calories?: number; proteinG?: number; carbsG?: number; fatG?: number }
+  dataSources?: { meals: 'MONGODB' | 'POSTGRESQL'; nutritionGoals: 'MONGODB' | 'POSTGRESQL' }
   days: NutritionTrendDay[]
 }
 
@@ -81,7 +83,67 @@ export async function fetchNutritionTrends(params: AnalyticsRangeParams): Promis
   return data
 }
 
+export interface PersonalizedNutrientItem {
+  key: string
+  name: string
+  unit: string
+  category: 'MACRO' | 'MICRO'
+  dailyTarget: number | null
+  upperLimit: number | null
+  referenceType: 'RDA' | 'AI' | 'ENERGY_TARGET' | 'UPPER_LIMIT_ONLY'
+  source: string
+  availability: 'AVAILABLE' | 'UNAVAILABLE' | 'SAFETY_REVIEW'
+  note: string | null
+  consumed: number | null
+  remaining: number | null
+  exceededBy: number | null
+  percentage: number | null
+  recordedMeals: number
+  status: 'LOW' | 'ON_TRACK' | 'NEAR_UPPER_LIMIT' | 'ABOVE_UPPER_LIMIT' | 'NO_DATA' | 'TARGET_UNAVAILABLE'
+}
+
+export interface PersonalizedNutritionResponse {
+  dateKey: string
+  timezone: string
+  rangeDays: 1 | 7 | 30
+  isHistoricalSnapshot: boolean
+  referenceStandard: string
+  referenceVersion: string
+  calculationMethod: string
+  medicalDisclaimer: string | null
+  mealCount: number
+  itemCount: number
+  sourceCounts: { verified: number; estimated: number; unknown: number }
+  nutrients: PersonalizedNutrientItem[]
+  overallSummary: {
+    targetsAvailableCount: number
+    recordedCount: number
+    onTrackCount: number
+    belowTargetCount: number
+    nearOrAboveUpperLimitCount: number
+  }
+  macroSummary: PersonalizedNutrientItem[]
+  microSummary: PersonalizedNutrientItem[]
+  nutrientsNeedingAttention: PersonalizedNutrientItem[]
+  dailySeries: Array<{
+    date: string
+    mealCount: number
+    calories: number | null
+    proteinG: number | null
+    carbsG: number | null
+    fatG: number | null
+    fiberG: number | null
+  }>
+}
+
 export async function fetchPatternAnalytics(params: AnalyticsRangeParams): Promise<PatternAnalyticsResponse> {
   const { data } = await apiClient.get<PatternAnalyticsResponse>('/analytics/patterns', { params })
+  return data
+}
+
+export async function fetchPersonalizedNutrition(date: string, rangeDays: 1 | 7 | 30 = 1): Promise<PersonalizedNutritionResponse> {
+  const { data } = await apiClient.get<PersonalizedNutritionResponse>('/analytics/personalized-nutrition', {
+    params: { date, rangeDays },
+  })
   return data
 }

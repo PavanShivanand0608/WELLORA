@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchMealSummary, fetchMeals, type MealListFilters } from '../api/meals'
-import { getLocalDateTimeBounds } from '../lib/date'
+import { getDateTimeBoundsInTimezone } from '../lib/date'
 import { useAuth } from '../context/AuthContext'
 
 export const mealQueryKeys = {
@@ -19,9 +19,9 @@ export function useMealList(filters: MealListFilters) {
   })
 }
 
-export function useMealSummaryForDate(dateKey: string) {
+export function useMealSummaryForDate(dateKey: string, timeZone = 'UTC') {
   const { user } = useAuth()
-  const bounds = getLocalDateTimeBounds(dateKey)
+  const bounds = getDateTimeBoundsInTimezone(dateKey, timeZone)
   return useQuery({
     queryKey: mealQueryKeys.summary(user?.id, bounds),
     queryFn: () => fetchMealSummary(bounds),

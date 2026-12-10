@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 import { createApp } from '../app/app.js'
 import { connectToMongo, disconnectFromMongo } from '../app/database/mongo.js'
 import { Meal, Nutrition, User, UserSettings } from '../app/models/index.js'
-import { isolatedTestConfig } from './helpers.js'
+import { dropIsolatedMongoDatabase, isolatedTestConfig } from './helpers.js'
 
 const mealTestConfig = isolatedTestConfig('meals')
 if (!mealTestConfig.mongoDatabase.endsWith('_test')) throw new Error('Meal integration tests require a dedicated *_test database.')
@@ -29,7 +29,9 @@ async function sendJson(client: SuperAgentTest, method: 'post' | 'put' | 'delete
 async function register(client: SuperAgentTest, email: string, fullName: string) {
   const result = await sendJson(client, 'post', '/api/auth/register', { fullName, email, password, confirmPassword: password })
   assert.equal(result.status, 201)
-  return result.body.user as { id: string; email: string }
+  const login = await sendJson(client, 'post', '/api/auth/login', { email, password })
+  assert.equal(login.status, 200)
+  return login.body.user as { id: string; email: string }
 }
 
 function mealInput(overrides: Record<string, unknown> = {}) {
@@ -54,8 +56,8 @@ before(async () => {
 })
 
 after(async () => {
-  if (mongoose.connection.readyState === 1 && mongoose.connection.name === mealTestConfig.mongoDatabase) {
-    await mongoose.connection.dropDatabase()
+  if (mongoose.connection.readyState === 1) {
+    await dropIsolatedMongoDatabase(mongoose.connection, mealTestConfig.mongoDatabase)
   }
   await disconnectFromMongo()
 })

@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS public.recommendations;
+DROP TABLE IF EXISTS public.hunger_patterns;
+DROP TABLE IF EXISTS public.nutrient_alerts;
+DROP TABLE IF EXISTS public.body_metrics;
+DROP TABLE IF EXISTS public.exercise_logs;
+DROP TABLE IF EXISTS public.meal_logs;
+DROP TABLE IF EXISTS public.food_items;
+DROP TABLE IF EXISTS public.health_goals;
+DROP TABLE IF EXISTS public.users;

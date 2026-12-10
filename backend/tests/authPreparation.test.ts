@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { errorHandler } from '../app/middleware/errorHandler.js'
 import { authorizeSelf, requireAuth } from '../app/middleware/requireAuth.js'
 import { hashPassword, verifyPassword } from '../app/services/passwordService.js'
+import { passwordPolicyIssues } from '../app/utils/passwordPolicy.js'
 import { createAccessToken, verifyAccessToken } from '../app/services/tokenService.js'
 import { notFoundHandler } from '../app/middleware/notFound.js'
 import { testConfig } from './helpers.js'
@@ -16,6 +17,14 @@ test('password preparation stores only a one-way bcrypt hash', async () => {
   assert.notEqual(hash, password)
   assert.equal(await verifyPassword(password, hash), true)
   assert.equal(await verifyPassword('Different-test-password-2026!', hash), false)
+})
+
+test('registration password policy accepts seven characters with composition and rejects six', async () => {
+  const minimumPassword = 'Ab1!xyz'
+  assert.deepEqual(passwordPolicyIssues(minimumPassword), [])
+  assert.ok(passwordPolicyIssues('Ab1!xy').some((issue) => issue.includes('7 characters')))
+  const hash = await hashPassword(minimumPassword)
+  assert.equal(await verifyPassword(minimumPassword, hash), true)
 })
 
 test('access tokens are signed and verified with issuer, audience, and expiry', () => {

@@ -94,6 +94,12 @@ Repo hygiene: `.gitignore` must include `node_modules/`, `.venv/`, `.env`, `__py
 | `hunger_patterns` | pattern_id PK, user_id FK, week_start, pattern_type, description, evidence_count, confidence (0 to 1), key_nutrient_gap, created_at |
 | `recommendations` | rec_id PK, user_id FK, pattern_id FK, rule_id, text, suggested_food_id FK, explanation, created_at |
 
+**Phase 5.2 relational integration extensions** (the nine entities above remain the canonical domain model):
+- `users.mongo_user_id` is a nullable, unique 24-character Mongo ObjectId mapping. For Mongo-authenticated users, `password_hash` is null; no Mongo credential hash is copied into PostgreSQL. Mongo remains authoritative for account authentication and profile data.
+- Nutrient target columns on `health_goals` are nullable because wellness goals are optional and may be configured independently. A missing value is not stored as zero.
+- `meal_logs.notes` retains the existing journal note field. `meal_nutrition_snapshots` is a one-to-one child of `meal_logs` that preserves the catalog nutrition values used when a meal is recorded. It is deleted with its meal.
+- `food_items.owner_user_id` is a nullable FK to `users`. A null owner identifies a shared/curated catalog row; a user-created item is visible only to that authenticated user. This prevents one account from changing or viewing another account's unverified nutrition entry while retaining shared catalog support.
+
 **MongoDB**: collection `unplanned_meals`
 ```json
 { "_id": "...", "linked_meal_log_id": 123, "user_id": 1,

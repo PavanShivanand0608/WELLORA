@@ -1,0 +1,73 @@
+# WELLORA Input Validation Inventory
+
+Audit date: 2026-11-25  
+Scope: existing frontend source and Express API validators in this repository. This is a code audit; a rule is not marked browser-tested until it appears in `validation_test_report.md` with an executed result.
+
+## Scope findings
+
+The application currently provides authentication, account settings, legacy MongoDB meals, PostgreSQL catalog and regular meals, hybrid Quick Log, exercise/body-metric tracking, nutrient-alert filters, manually entered hunger-pattern records, analytics date filters, and recommendation category/feedback controls.
+
+There is no dedicated meal-planning feature, water-intake logging form, hydration-volume tracker, file upload, phone-number field, or password-change form. Hydration is represented only by reminder preferences. The password reset UI submits a reset request but there is no reset-token entry form; the landing page explicitly says email delivery is not configured. Dashboard has a date selector but no editable nutrition form.
+
+## Form inventory
+
+“Client” means explicit React validation; “native” means HTML required/min/max/step constraints; “server” means Express/Zod validation. Backend schema failures are returned as structured API errors and rendered through the page’s request-error state. Expected messages below are exact only when present in the client source. Browser-native messages vary by browser and are not hardcoded application copy.
+
+| # | Module / component | Input fields and expected values | Invalid scenario and expected result/message | Actual implementation | Testable? |
+|---:|---|---|---|---|---|
+| 1 | Sign in — `pages/Landing.tsx` | Email; password | Blank email: “Enter your email address.” Invalid email: “Enter a valid email address.” Blank password: “Enter your password.” Password >72 UTF‑8 bytes: “Password must fit within 72 UTF-8 bytes.” Invalid credentials/network failure is shown in a global `role=alert` from the API or “Authentication could not be completed. Please try again.” | Client validation plus `loginSchema` (trimmed, email, max 254; password 1–72 bytes); generic auth errors. | Yes with isolated account; server-dependent scenarios require backend. |
+| 2 | Registration — `pages/AuthPage.tsx` | Full name; email; password; confirm password | Blank name: “Enter your full name.” Blank/invalid email as above. Weak password: “Use at least 7 characters, at least 3 character types, and no more than 72 UTF-8 bytes.” Missing confirmation: “Confirm your password.” Mismatch: “Passwords do not match.” Duplicate email is API/server error. | Client checks plus `registerSchema` and shared password policy. Backend normalizes email, checks duplicate, returns validation/auth errors without password hash. Signup does not create a session; user signs in manually. | Yes with isolated test database/account. |
+| 3 | Password-reset request — `pages/Landing.tsx` | Email | Blank/invalid email messages as above; API/network failures in global alert. Success notice is returned by auth context; email delivery is not configured. | Client email validation and `forgotPasswordSchema`; no reset-token form or actual email provider. | Request path testable; email delivery/reset completion unavailable. |
+| 4 | Account/profile/settings — `pages/Settings.tsx`, `lib/settings.ts` | Full name, read-only email, age, gender, height, weight, goal values, objectives, food style, allergies, dietary preferences, foods to avoid, favorite categories, notification toggles/times, timezone, theme | Name/email required and email format; age outside 1–120; height outside 50–250 cm; weight outside 1–500 kg; goal ≤0; malformed enabled reminder time; invalid IANA timezone. Exact client messages: “Enter your full name.”, “Enter your email address.”, “Enter a valid email address.”, “Enter an age between 1 and 120.”, “Enter a height between 50 and 250 cm.”, “Enter a weight between 1 and 500 kg.”, `<goal label> must be greater than zero.`, “Choose a valid meal reminder time.”, “Choose a valid hydration reminder time.”, “Enter a valid time zone, such as Asia/Kolkata.” Save/server errors appear in status or settings-load alert. | Explicit client checks; backend strict nested schemas validate profile numbers/enums/timezone, goal maxima, list item length/count, reminder times, and known theme. Email is not editable in this UI. | Yes; persistent save needs authenticated API/test account. |
+| 5 | Quick Log — `pages/QuickLog.tsx` | Catalog search/selection, category, date/time, quantity, cue, hunger 1–5, optional moods, notes, context | Missing catalog selection: “Choose a food from the verified catalog search results.” Missing category/date/time/cue/hunger each has a specific “Choose …” message. Quantity must be ≥0.5 in 0.5 steps: “Portion size must be at least 0.5 serving and use 0.5-serving steps.” Form summary: “Please review the highlighted fields before saving.” No results: “No available catalog foods match that search. Quick Log requires a catalog item with recorded nutrition; values are never estimated.” API states cover stale food, idempotency-key reuse, timeout/retry and pending synchronization. | Explicit client validation; backend validates catalog ID, category, positive quantity, offset timestamp, cue/detail mapping, hunger, text limits and idempotency UUID. Catalog results are API-backed. | Yes with API and isolated DB. |
+| 6 | Legacy MongoDB meal journal — `components/meals/MealFormDialog.tsx` | Food name, category, date/time, positive quantity, serving unit, optional calories/protein/carbs/fat/notes | Exact messages: “Enter a food or meal name.”, “Choose a meal category.”, “Choose a date.”, “Choose a time.”, “Enter a serving unit.”, “Quantity must be greater than zero.” Each supplied nutrition value must be finite and ≥0; message is “<Calories/Protein/Carbohydrates/Fat> must be a number equal to or greater than zero.” API errors show in dialog. | Explicit client validation. Nutrition omission is allowed; supplied zero is valid. Backend `createMealSchema`/`replaceMealSchema` validates category/date/quantity/nutrients/cues/text limits. | Yes with test account; mutation alters only test data. |
+| 7 | PostgreSQL regular meal — `components/meals/RelationalMealLog.tsx` `MealEditor` | Catalog food, category, date/time, quantity, optional notes | Invalid food/date/time/nonpositive or nonnumeric quantity: “Choose a food, date and time, and enter a quantity greater than zero.” HTML required/min constraints also apply. API errors stay in dialog. | Client summary check + native constraints; backend strict schema validates positive food ID, category enum, positive quantity, offset timestamp and note/context lengths; ownership enforced in repository. | Yes with isolated PostgreSQL test DB. |
+| 8 | PostgreSQL food catalog — `RelationalMealLog.tsx` `FoodCatalogEditor` | Food name/category/serving label/serving weight; calories, protein, carbs, fat, fibre, sugar, sodium | Missing required text/nutrition, nonnumeric/negative nutrition, or nonpositive serving weight: “Complete the food details with a serving weight greater than zero and valid nutrition values.” API failure shown in dialog. | Client validation; native `required` and number min constraints; backend bounded nonnegative nutrient values and positive serving weight. UI requires all nutrient values; unknown nutrition is therefore not representable in this editor. | Yes only for synthetic, non-production test account; avoid creating unverifiable catalog data. |
+| 9 | Exercise tracking — `HealthTrackingPanel.tsx` `ExerciseEditor` | Activity type; duration 0–1440 minutes (positive); recorded calories 0–100,000; activity date/time | Required and numeric bounds enforced by browser. Invalid timestamp/numeric ranges rejected by backend. API/local-time errors shown in panel-level alert, using API message or “The change could not be saved. Please try again.” | Native HTML required/min/max/step; backend strict schema requires nonblank ≤80-char activity, duration >0 ≤1440, calories 0–100,000, offset timestamp. No inline custom field error text. | Yes with isolated PostgreSQL test DB. |
+| 10 | Body metrics — `HealthTrackingPanel.tsx` `MetricEditor` | Weight >0 up to 1,000 kg; optional body fat 0–100%; optional waist >0 up to 1,000 cm; date/time | Required and number bounds enforced by browser; backend rejects invalid values/timestamps; panel-level error as above. | Native HTML required/min/max/step; backend strict schema validates values and timestamp. Optional blank measurements become null; no custom field errors. | Yes with isolated PostgreSQL test DB. |
+| 11 | Hunger-pattern record — `HungerPatternRecords.tsx` | Week start, type ≤120 chars, evidence count integer 1–1,000,000, confidence 0–1, optional nutrient-gap ≤180 chars, description ≤2,000 chars | Required and native numeric/length constraints; backend rejects invalid calendar date, blank/overlength strings, invalid count/confidence and unknown properties. Request errors appear in global component alert; backend fallback “The pattern record could not be saved.” | Native HTML required/min/max/step/maxLength; backend strict Zod schema validates all values and query date range. No custom per-field message. | Yes with isolated PostgreSQL test DB. |
+
+## Non-form inputs and controls
+
+| Page/component | Inputs | Current validation/empty/error behavior |
+|---|---|---|
+| Dashboard | Selected date | Native date control; analytics API date/timezone/range schema validates request. Query errors displayed. No editable nutrition/meal form. |
+| Meal Log | Date previous/next; food-name search; category filter; pagination | Search may be blank; empty results have an empty state. API list schemas validate date, category, query length, pagination, and ordering. No separate date text entry beyond native date navigation control. |
+| Patterns | Preset range; custom start/end dates | Native `max`/`min` constrain reversed range and future end date; API validates real dates, paired range, start ≤ end, max 366 days, timezone. Query errors displayed. |
+| Recommendations | Category chips; helpful/not-relevant feedback; save/unsave; expand details | No text inputs. Feedback API requires at least one boolean and validates shape; action failures are announced. Category chips are enumerated in UI. |
+| Health tracking | 7/30/90-day history selector; alert status and nutrient filters | Fixed enumerated options; backend validates range and enums. Query/mutation errors displayed. |
+| Layout | Navigation, show/hide password, confirmation/delete controls | Buttons rather than free-form input; confirmation required before deletes. |
+
+## Backend validation and failure handling
+
+- JSON body parser rejects malformed JSON with HTTP 400 `INVALID_JSON`; payloads over 100 KB receive HTTP 413 `PAYLOAD_TOO_LARGE`.
+- Zod body validation uses strict objects; unknown fields are rejected. Validation issues include field paths and schema messages.
+- Authentication uses CSRF validation for unsafe cookie-authenticated requests, plus rate limiting on sensitive auth routes.
+- API client sends credentials, JSON and CSRF token; maps API responses to `ApiRequestError` while using a generic no-connection message for network failure.
+- Unhandled server exceptions return a generic HTTP 500 message; logs are server-side and redact common credential patterns.
+- Request-level query validation covers date formats/ranges, enums, search lengths, pagination bounds and timezone names as defined per router.
+
+## Validation gaps to verify in the browser before targeted fixes
+
+1. Exercise and body-metric forms use native field constraints and one panel-level API error rather than explicit inline field errors.
+2. Quick Log, exercise and metric local date/time conversion can produce a `RangeError` for a nonexistent wall time; confirm whether the UI explains which field needs correction.
+3. Dashboard date selection has no explicit future-date bound; determine whether future dates are allowed by product behavior before adding a restriction.
+4. Settings client goal validator checks positivity but not the backend upper bounds; verify server response clarity for values above those limits.
+5. Food catalog editor treats every nutrient as required even though the storage contract uses concrete values; confirm this is intentional and do not invent values during tests.
+
+No source validation has been changed as part of this inventory. Tests and screenshot evidence are tracked separately.
+
+## Audit addendum — 2026-11-25
+
+This addendum records the post-inventory browser run and the targeted follow-up changes. It supersedes any earlier statement above that no source changes were made.
+
+- Confirmed **9 literal React `<form>` components** and **11 input workflows** when sign-in, registration, and reset-request modes are counted separately.
+- Confirmed there is no meal-planning page/form, water-volume tracker, file upload, phone-number field, or password-change form. Hydration is a reminder preference. Password reset has no token-entry form and email delivery is not configured.
+- Added client-side upper bounds to wellness goals to match the existing API: calories up to 100,000 and macros up to 10,000 g.
+- Added custom Patterns date-range checks for empty/invalid/reversed/future/overlong ranges; invalid ranges now show an inline error and do not issue analytics/pattern-record queries.
+- Aligned Quick Log and legacy meal text/quantity limits with API bounds and added an explicit local-time conversion error for invalid wall-clock times. Catalog-dependent submission validation could not be exercised because the isolated test account has no eligible catalog foods.
+- Fixed recommendation feedback selection: choosing “Not relevant” now sends `helpful: false, relevant: false`; choosing “Helpful” sends `helpful: true, relevant: true`. Browser verification confirmed the “Not relevant” state is selected and persisted.
+- The browser audit used a synthetic test account in an isolated MongoDB test database and the explicitly named PostgreSQL test database was not migrated, rolled back, or otherwise changed.
+- Screenshot audit: five PNG files were already present. Only `01_empty_sign_in.png` matches its named validation and visibly shows the actual WELLORA screen with field errors. Four other pre-existing files do not show the named validation (some contain unrelated UI/account/journal content) and are unsuitable for an academic report. No new screenshot files were saved in this run; see the screenshot index and README.
+
+Executed results and the remaining blocks are listed in `validation_test_report.md`.

@@ -6,6 +6,7 @@ import { createApp } from '../app/app.js'
 import { errorHandler } from '../app/middleware/errorHandler.js'
 import { notFoundHandler } from '../app/middleware/notFound.js'
 import { validateBody } from '../app/middleware/validateRequest.js'
+import { closePostgresPool, connectToPostgres } from '../app/database/postgres.js'
 import { loginSchema } from '../app/validators/auth.js'
 import { testConfig } from './helpers.js'
 
@@ -23,6 +24,34 @@ test('database health reports disconnected MongoDB without claiming success', as
   assert.equal(response.status, 503)
   assert.equal(response.body.status, 'degraded')
   assert.notEqual(response.body.dependencies.mongodb, 'connected')
+  assert.equal(response.body.dependencies.postgresql, 'not_configured')
+})
+
+test('database health reports PostgreSQL connection failure without exposing connection details', async () => {
+  const config = {
+    ...testConfig,
+    postgres: {
+      host: '127.0.0.1',
+      port: 1,
+      database: 'wellora_health_test',
+      user: 'health_test',
+      password: 'not-a-real-credential',
+      ssl: false,
+      poolMax: 1,
+      connectionTimeoutMillis: 250,
+      idleTimeoutMillis: 1_000,
+    },
+  }
+  try {
+    await assert.rejects(connectToPostgres(config.postgres))
+    const response = await request(createApp(config)).get('/api/health/db')
+    assert.equal(response.status, 503)
+    assert.equal(response.body.dependencies.postgresql, 'unavailable')
+    assert.equal(JSON.stringify(response.body).includes(config.postgres.password), false)
+    assert.equal(JSON.stringify(response.body).includes(config.postgres.database), false)
+  } finally {
+    await closePostgresPool()
+  }
 })
 
 test('CORS allows the configured frontend origin and rejects other browser origins', async () => {

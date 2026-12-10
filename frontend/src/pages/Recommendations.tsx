@@ -10,15 +10,17 @@ import {
   Info,
   Leaf,
   Lightbulb,
+  RefreshCw,
   Sprout,
   ThumbsDown,
   ThumbsUp,
   Utensils,
+  X,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Badge, Button, Card, Chip } from '../components/ui'
 import type { FoodRecommendation, RecommendationCategory, RecommendationPlan } from '../api/recommendations'
-import { useRecommendationActions, useRecommendations, useSavedRecommendations } from '../hooks/useRecommendations'
+import { useRecommendationActions, useRecommendations, useRefreshRecommendations, useSavedRecommendations } from '../hooks/useRecommendations'
 
 type FeedbackValue = 'helpful' | 'not-relevant'
 type RecommendationFilter = 'All' | RecommendationCategory
@@ -39,6 +41,8 @@ function SuggestionCard({
   saved,
   detailsOpen,
   onFeedback,
+  onDismiss,
+  onLogMeal,
   onToggleSave,
   onToggleDetails,
 }: {
@@ -47,6 +51,8 @@ function SuggestionCard({
   saved: boolean
   detailsOpen: boolean
   onFeedback: (value: FeedbackValue) => void
+  onDismiss: () => void
+  onLogMeal: () => void
   onToggleSave: () => void
   onToggleDetails: () => void
 }) {
@@ -61,7 +67,7 @@ function SuggestionCard({
         </span>
         <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
           <Badge variant={recommendation.source === 'personalized' ? 'unplanned' : 'neutral'}>
-            {recommendation.source === 'personalized' ? 'Personalized' : 'General idea'}
+            {recommendation.aiGenerated ? 'AI suggestion' : recommendation.source === 'personalized' ? 'Personalized' : 'General idea'}
           </Badge>
           <Badge variant="regular">{recommendation.category}</Badge>
         </div>
@@ -70,6 +76,14 @@ function SuggestionCard({
       <h3 className="mt-4 text-base font-semibold tracking-tight text-ink">{recommendation.title}</h3>
       <p className="mt-1 text-sm font-medium leading-6 text-panel">{recommendation.foodIdea}</p>
       <p className="mt-2 text-sm leading-6 text-muted">{recommendation.description}</p>
+      {recommendation.estimatedNutrition && recommendation.estimatedNutrition.caloriesKcal != null ? (
+        <p className="mt-2 rounded-lg bg-cream/70 px-2.5 py-1.5 text-[11px] font-medium text-ink">
+          Estimated: ~{Math.round(recommendation.estimatedNutrition.caloriesKcal)} kcal
+          {recommendation.estimatedNutrition.proteinG != null ? ` · P ${recommendation.estimatedNutrition.proteinG}g` : ''}
+          {recommendation.estimatedNutrition.carbsG != null ? ` · C ${recommendation.estimatedNutrition.carbsG}g` : ''}
+          {recommendation.estimatedNutrition.fatG != null ? ` · F ${recommendation.estimatedNutrition.fatG}g` : ''}
+        </p>
+      ) : null}
 
       <div className="mt-4 rounded-tile border border-line bg-screen p-3.5">
         <p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-muted">Why this is here</p>
@@ -96,6 +110,24 @@ function SuggestionCard({
             <p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-muted">A practical way to try it</p>
             <p className="mt-1 text-xs leading-5 text-ink">{recommendation.prepIdea}</p>
           </div>
+          {recommendation.nutrientGap ? (
+            <div className="rounded-tile border border-line bg-cream/60 p-3 text-xs text-ink">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-muted">
+                Nutrient target gap · {recommendation.nutrientGap.name}
+              </p>
+              <p className="mt-1 tabular-nums">
+                Today: {recommendation.nutrientGap.currentIntake ?? 0} {recommendation.nutrientGap.unit} · Goal: {recommendation.nutrientGap.dailyGoal} {recommendation.nutrientGap.unit} · Remaining: {recommendation.nutrientGap.remaining} {recommendation.nutrientGap.unit}
+              </p>
+              {recommendation.servingSize ? (
+                <p className="mt-1 text-muted">Suggested serving: {recommendation.servingSize}</p>
+              ) : null}
+              {recommendation.nutrientContribution?.length ? (
+                <p className="mt-1 text-muted">
+                  Serving provides: {recommendation.nutrientContribution.map((c) => `${c.name} ${c.amount} ${c.unit}`).join(' · ')}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
       </div>
 
       <div className="mt-auto pt-5">
@@ -126,6 +158,23 @@ function SuggestionCard({
             variant="light"
           >
             {saved ? 'Saved' : 'Save'}
+          </Button>
+          <Button
+            className="min-h-10 px-3 text-xs"
+            icon={Utensils}
+            onClick={onLogMeal}
+            variant="dark"
+          >
+            Log this meal
+          </Button>
+          <Button
+            aria-label={`Dismiss ${recommendation.title}`}
+            className="min-h-10 px-3 text-xs"
+            icon={X}
+            onClick={onDismiss}
+            variant="light"
+          >
+            Dismiss
           </Button>
         </div>
         {feedback || saved ? (
@@ -196,24 +245,43 @@ function FilterBar({
 }
 
 function Recommendations() {
+  const navigate = useNavigate()
   const planQuery = useRecommendations()
+  const refreshMutation = useRefreshRecommendations()
   const savedQuery = useSavedRecommendations()
   const actions = useRecommendationActions()
   const plan = planQuery.data
   const [filter, setFilter] = useState<RecommendationFilter>('All')
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [actionMessage, setActionMessage] = useState('')
+  const [refreshError, setRefreshError] = useState('')
   const matchesFilter = (recommendation: FoodRecommendation) => filter === 'All' || recommendation.category === filter
   const personalized = useMemo(() => (plan?.personalized ?? []).filter(matchesFilter), [plan, filter])
   const general = useMemo(() => (plan?.general ?? []).filter(matchesFilter), [plan, filter])
   const saved = useMemo(() => (savedQuery.data ?? []).filter(matchesFilter), [savedQuery.data, filter])
   const feedbackCount = [...(plan?.personalized ?? []), ...(plan?.general ?? [])].filter((item) => item.feedback !== undefined).length
 
+  async function handleRefreshSuggestions() {
+    if (refreshMutation.isPending || planQuery.isFetching) return
+    setActionMessage('')
+    setRefreshError('')
+    try {
+      await refreshMutation.mutateAsync()
+      setActionMessage('New suggestions generated.')
+    } catch (error) {
+      setRefreshError(error instanceof Error ? error.message : 'Could not refresh suggestions right now. Please try again.')
+    }
+  }
+
   async function updateFeedback(id: string, value: FeedbackValue, current: FeedbackValue | undefined) {
     const active = current === value
+    if (active) {
+      setActionMessage('Your feedback is already recorded.')
+      return
+    }
     try {
-      await actions.feedback.mutateAsync({ id, helpful: value === 'helpful' ? !active : false, relevant: value === 'not-relevant' ? !active : true })
-      setActionMessage(active ? 'Your feedback was updated.' : value === 'helpful' ? 'Thanks, your feedback was saved.' : 'Thanks, your feedback was saved.')
+      await actions.feedback.mutateAsync({ id, helpful: value === 'helpful', relevant: value === 'helpful' })
+      setActionMessage('Thanks, your feedback was saved.')
     } catch (error) {
       setActionMessage(error instanceof Error ? `Feedback could not be saved: ${error.message}` : 'Feedback could not be saved. Please try again.')
     }
@@ -237,6 +305,29 @@ function Recommendations() {
     })
   }
 
+  async function dismissSuggestion(id: string) {
+    try {
+      await actions.feedback.mutateAsync({ id, helpful: false, relevant: false })
+      setActionMessage('Suggestion dismissed.')
+    } catch (error) {
+      setActionMessage(error instanceof Error ? `Suggestion could not be dismissed: ${error.message}` : 'Suggestion could not be dismissed.')
+    }
+  }
+
+  function logSuggestedMeal(recommendation: FoodRecommendation) {
+    navigate('/meals', {
+      state: {
+        plannedMeal: {
+          title: recommendation.foodIdea.replace(/\.$/, ''),
+          mealType: recommendation.mealType ?? 'LUNCH',
+          quantity: 1,
+          servingUnit: 'serving',
+          notes: recommendation.prepIdea,
+        },
+      },
+    })
+  }
+
   function renderCards(items: FoodRecommendation[]): ReactNode {
     const uniqueItems = [...new Map(items.map((recommendation) => [recommendation.id, recommendation])).values()]
     return uniqueItems.map((recommendation) => {
@@ -251,6 +342,8 @@ function Recommendations() {
           saved={recommendation.saved}
           detailsOpen={expandedIds.has(recommendation.id)}
           onFeedback={(value) => void updateFeedback(recommendation.id, value, feedback)}
+          onDismiss={() => void dismissSuggestion(recommendation.id)}
+          onLogMeal={() => logSuggestedMeal(recommendation)}
           onToggleSave={() => void toggleSaved(recommendation)}
           onToggleDetails={() => toggleDetails(recommendation.id)}
         />
@@ -260,6 +353,7 @@ function Recommendations() {
 
   const planForEmpty: RecommendationPlan = {
     period: { days: 30, startDate: '', endDate: '' }, mealCount: 0, personalized: [], general: [], nutritionCoverage: [], observations: [], hasEnoughHistory: false,
+    personalization: { allowed: false, reason: 'Complete the health assessment before personalized suggestions are enabled.' },
   }
   const currentPlan = plan ?? planForEmpty
 
@@ -267,39 +361,63 @@ function Recommendations() {
     <main className="min-w-0 space-y-6 sm:space-y-8">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.17em] text-muted">Thoughtful food guidance</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-[-0.04em] text-ink sm:text-4xl">Recommendations</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted sm:text-base">
-            Explore practical food suggestions informed by your recorded habits.
+          <h1 className="text-3xl font-semibold tracking-[-0.04em] text-ink sm:text-4xl">Recommendations</h1>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted sm:text-base">
+            Food and habit ideas based on your recent meals.
           </p>
         </div>
-        <Badge variant="neutral" className="self-start sm:self-auto">{currentPlan.mealCount} entries · last 30 days</Badge>
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge variant="neutral">{currentPlan.mealCount} meals · last 30 days</Badge>
+          <Badge variant="neutral">{savedQuery.data?.length ?? 0} saved</Badge>
+          {currentPlan.generation?.refreshSequence ? (
+            <Badge variant="neutral">
+              Set #{currentPlan.generation.refreshSequence}
+              {currentPlan.generation.generatedAt
+                ? ` · ${new Date(currentPlan.generation.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : ''}
+            </Badge>
+          ) : null}
+          <Button
+            className="min-h-10 px-3 text-xs"
+            disabled={refreshMutation.isPending || planQuery.isFetching}
+            icon={RefreshCw}
+            loading={refreshMutation.isPending}
+            onClick={() => void handleRefreshSuggestions()}
+            variant="sand"
+          >
+            {refreshMutation.isPending ? 'Refreshing…' : 'Refresh suggestions'}
+          </Button>
+          <Link to="/meals" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-tile bg-panel px-4 text-xs font-semibold text-surface transition-colors hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            <Utensils aria-hidden="true" className="size-3.5" /> Log a meal
+          </Link>
+        </div>
       </header>
 
-      {planQuery.isLoading || savedQuery.isLoading ? <Card role="status" className="p-4 text-sm text-muted">Loading your saved recommendations and meal history…</Card> : null}
+      {actionMessage && !refreshError ? (
+        <p role="status" className="rounded-tile border border-line bg-accent-soft/50 p-3 text-xs font-medium text-ink">{actionMessage}</p>
+      ) : null}
+      {refreshError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-tile border border-accent bg-accent-soft/70 p-3 text-xs text-ink">
+          <span>Could not refresh suggestions: {refreshError}</span>
+          <Button className="min-h-8 px-3 text-xs" onClick={() => void handleRefreshSuggestions()} variant="sand">
+            Retry
+          </Button>
+        </div>
+      ) : null}
+      {currentPlan.generation?.note ? (
+        <p role="status" className="rounded-tile border border-line bg-screen p-3 text-xs text-muted">{currentPlan.generation.note}</p>
+      ) : null}
+
+      {planQuery.isLoading || savedQuery.isLoading ? <Card role="status" className="p-4 text-sm text-muted">Loading recommendations…</Card> : null}
       {planQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">Recommendations could not be loaded: {planQuery.error.message}</p> : null}
       {savedQuery.error ? <p role="alert" className="rounded-tile border border-accent bg-accent-soft/70 p-4 text-sm text-ink">Your saved recommendations could not be loaded: {savedQuery.error.message}</p> : null}
-
-      <Card className="overflow-hidden border border-line p-0">
-        <div className="grid gap-0 lg:grid-cols-[minmax(0,1.25fr)_minmax(16rem,0.75fr)]">
-          <div className="p-5 sm:p-6 lg:p-7">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.15em] text-muted"><Lightbulb aria-hidden="true" className="size-4 text-panel" /> Today’s suggestions</div>
-            <h2 className="mt-3 max-w-2xl text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Small ideas, grounded in what you’ve logged.</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">Personalized ideas appear only when your recent entries support them. General food ideas are available separately, without assumptions about your preferences or needs.</p>
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <Link to="/quick-log" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-tile bg-panel px-4 text-sm font-semibold text-surface transition-colors hover:bg-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2">
-                <Utensils aria-hidden="true" className="size-4" /> Add a meal entry
-              </Link>
-              <span className="text-xs text-muted">{savedQuery.data?.length ?? 0} saved to your account</span>
-            </div>
-          </div>
-          <div className="border-t border-line bg-cream/70 p-5 sm:p-6 lg:border-l lg:border-t-0">
-            <div className="flex items-center gap-2"><span className="grid size-9 place-items-center rounded-full bg-surface text-ink"><Info aria-hidden="true" className="size-4" /></span><h3 className="text-sm font-semibold text-ink">How suggestions work</h3></div>
-            <p className="mt-3 text-xs leading-5 text-muted">Personalized suggestions use valid meal records from the last 30 days. Missing nutrition values remain unknown. These are practical food ideas, not a diet plan or medical guidance.</p>
-            <p className="mt-3 text-xs leading-5 text-muted">Your feedback and saved ideas are stored with your account and remain private to it.</p>
-          </div>
-        </div>
-      </Card>
+      {!currentPlan.personalization.allowed ? (
+        <Card className="border border-line bg-accent-soft/40 p-4 sm:p-5">
+          <h2 className="font-semibold text-ink">Complete your health assessment for personalized suggestions</h2>
+          <p className="mt-1 text-sm leading-6 text-muted">{currentPlan.personalization.reason ?? 'Complete the health assessment to enable personalized suggestions.'}</p>
+          <Link to="/onboarding" className="mt-3 inline-flex min-h-11 items-center rounded-tile bg-panel px-4 text-sm font-semibold text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2">Complete health assessment</Link>
+        </Card>
+      ) : null}
 
       <section aria-label="Food balance insights" className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(18rem,0.9fr)]">
         <Card className="min-w-0 p-4 sm:p-6">
