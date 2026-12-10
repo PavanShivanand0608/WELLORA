@@ -24,7 +24,7 @@ function initialSettings(user: ReturnType<typeof useAuth>['user']): UserSettings
       heightCm: null,
       weightKg: null,
     },
-    goals: { calories: null, proteinG: null, carbsG: null, fatG: null, fiberG: null, objectives: [] },
+    goals: { calories: null, proteinG: null, carbsG: null, fatG: null, fiberG: null, waterGoalMl: null, objectives: [] },
     foodPreferences: { foodStyle: 'Not set', allergies: [], dietaryPreferences: [], foodsToAvoid: [], favouriteCategories: [] },
     applicationPreferences: {
       notificationsEnabled: true,
@@ -32,7 +32,7 @@ function initialSettings(user: ReturnType<typeof useAuth>['user']): UserSettings
       mealReminderTime: '',
       hydrationReminderEnabled: false,
       hydrationReminderTime: '',
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      timezone: 'UTC',
       theme: 'light',
     },
   }

@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test'
 import { createApp } from '../app/app.js'
 import { connectToMongo, disconnectFromMongo } from '../app/database/mongo.js'
 import { Meal, Nutrition, RecommendationFeedback, User, UserSettings } from '../app/models/index.js'
-import { isolatedTestConfig } from './helpers.js'
+import { dropIsolatedMongoDatabase, isolatedTestConfig } from './helpers.js'
 
 const settingsTestConfig = isolatedTestConfig('settings_recommendations')
 if (!settingsTestConfig.mongoDatabase.endsWith('_test')) throw new Error('Settings and recommendation integration tests require an isolated *_test database.')
@@ -27,7 +27,9 @@ async function sendJson(client: SuperAgentTest, method: 'post' | 'put' | 'delete
 async function register(client: SuperAgentTest, email: string, fullName: string) {
   const response = await sendJson(client, 'post', '/api/auth/register', { fullName, email, password, confirmPassword: password })
   assert.equal(response.status, 201)
-  return response.body.user as { id: string; email: string }
+  const login = await sendJson(client, 'post', '/api/auth/login', { email, password })
+  assert.equal(login.status, 200)
+  return login.body.user as { id: string; email: string }
 }
 
 function mealInput(offsetMinutes: number) {
@@ -46,8 +48,8 @@ before(async () => {
 })
 
 after(async () => {
-  if (settingsTestConfig.mongoDatabase.endsWith('_test') && User.db.readyState === 1 && User.db.name === settingsTestConfig.mongoDatabase) {
-    await User.db.dropDatabase()
+  if (User.db.readyState === 1) {
+    await dropIsolatedMongoDatabase(User.db, settingsTestConfig.mongoDatabase)
   }
   await disconnectFromMongo()
 })
@@ -69,6 +71,15 @@ test('authenticated settings and recommendations persist safely per user', async
     assert.equal(defaults.body.settings.goals.objectives.length, 0)
     assert.equal('passwordHash' in defaults.body.settings, false)
 
+    const assessment = await clientA.get('/api/settings/health-assessment').set('Origin', origin)
+    assert.equal(assessment.status, 200)
+    assert.equal(assessment.body.assessment.completion.complete, false)
+    assert.equal(assessment.body.assessment.estimate.dailyCalorieTargetKcal, null)
+    const noAssessmentCsrf = await clientA.put('/api/settings/health-assessment').set('Origin', origin).send({ age: 30 })
+    assert.equal(noAssessmentCsrf.status, 403)
+    const foreignAssessment = await sendJson(clientA, 'put', '/api/settings/health-assessment', { userId: userB.id, age: 30 })
+    assert.equal(foreignAssessment.status, 400)
+
     const noCsrf = await clientA.put('/api/settings').set('Origin', origin).send({ goals: { calories: 2100 } })
     assert.equal(noCsrf.status, 403)
     const forgedOwner = await sendJson(clientA, 'put', '/api/settings', { userId: userB.id, goals: { calories: 2100 } })
@@ -78,13 +89,14 @@ test('authenticated settings and recommendations persist safely per user', async
   await t.test('profile and preferences persist, validate, preserve omitted fields, and remain user scoped', async () => {
     const saved = await sendJson(clientA, 'put', '/api/settings', {
       profile: { fullName: 'Updated Account Name', age: 31, heightCm: 170, weightKg: 68 },
-      goals: { calories: 2100, proteinG: 85, objectives: ['Plan simple lunches'] },
+      goals: { calories: 2100, proteinG: 85, waterGoalMl: 2500, objectives: ['Plan simple lunches'] },
       foodPreferences: { foodStyle: 'VEGAN', allergies: ['milk'], dietaryPreferences: ['Gluten-free preference'], foodsToAvoid: ['peanuts'], favouriteCategories: ['Lunch'] },
       applicationPreferences: { timezone: 'Asia/Kolkata', notificationsEnabled: true, mealReminderEnabled: true, mealReminderTime: '08:30' },
     })
     assert.equal(saved.status, 200)
     assert.equal(saved.body.settings.profile.fullName, 'Updated Account Name')
     assert.equal(saved.body.settings.goals.calories, 2100)
+    assert.equal(saved.body.settings.goals.waterGoalMl, 2500)
     assert.equal(saved.body.settings.foodPreferences.foodStyle, 'VEGAN')
     assert.equal(saved.body.settings.applicationPreferences.timezone, 'Asia/Kolkata')
 
@@ -92,6 +104,9 @@ test('authenticated settings and recommendations persist safely per user', async
     assert.equal(partial.status, 200)
     assert.equal(partial.body.settings.goals.calories, 2100)
     assert.equal(partial.body.settings.goals.proteinG, 90)
+    assert.equal(partial.body.settings.goals.waterGoalMl, 2500)
+    const invalidWaterGoal = await sendJson(clientA, 'put', '/api/settings', { goals: { waterGoalMl: 100 } })
+    assert.equal(invalidWaterGoal.status, 400)
     assert.equal(partial.body.settings.foodPreferences.foodStyle, 'VEGAN')
     const invalid = await sendJson(clientA, 'put', '/api/profile', { age: 0 })
     assert.equal(invalid.status, 400)
@@ -107,6 +122,7 @@ test('authenticated settings and recommendations persist safely per user', async
 
     const otherSettings = await clientB.get('/api/settings').set('Origin', origin)
     assert.equal(otherSettings.body.settings.profile.fullName, 'Phase 3.5 User B')
+    assert.equal(otherSettings.body.settings.goals.waterGoalMl, undefined)
     assert.notEqual(otherSettings.body.settings.profile.fullName, profile.body.profile.fullName)
   })
 
@@ -123,6 +139,44 @@ test('authenticated settings and recommendations persist safely per user', async
 
   let recommendationId = ''
   await t.test('real meal analytics generate explainable personalized suggestions for the owning user', async () => {
+    const gated = await clientB.get('/api/recommendations').set('Origin', origin)
+    assert.equal(gated.status, 200)
+    assert.equal(gated.body.plan.personalization.allowed, false)
+    assert.deepEqual(gated.body.plan.personalized, [])
+    const completed = await sendJson(clientB, 'put', '/api/settings/health-assessment', {
+      dateOfBirth: '1994-01-01', gender: 'MALE', sexForEquation: 'MALE', heightCm: 175, weightKg: 75, activityLevel: 'MODERATELY_ACTIVE',
+      workoutDuration: '30_TO_60_MIN', workoutDaysPerWeek: 3, bodyGoal: 'MAINTAIN',
+      foodStyle: 'VEGETARIAN', allergies: [], dietaryPreferences: [], foodsToAvoid: [], foodPreferencesReviewed: true,
+      pregnancyStatus: 'NO', relevantConditionStatus: 'NO', goalType: 'MAINTAIN',
+    })
+    assert.equal(completed.status, 200)
+    assert.equal(completed.body.assessment.completion.complete, true)
+    assert.equal(completed.body.assessment.completion.personalizedRecommendationsAllowed, true)
+    assert.equal(completed.body.assessment.estimate.status, 'AVAILABLE')
+    assert.ok(completed.body.assessment.estimate.maintenanceCaloriesKcal > 0)
+    assert.equal(
+      completed.body.assessment.estimate.dailyCalorieTargetKcal,
+      completed.body.assessment.estimate.maintenanceCaloriesKcal,
+      'a safe, complete Maintain assessment should expose its estimate without changing configured goals',
+    )
+    const validLoseGoal = await sendJson(clientB, 'put', '/api/settings/health-assessment', {
+      goalType: 'LOSE', targetWeightKg: 70,
+    })
+    assert.equal(validLoseGoal.status, 200)
+    const inconsistentProfileWeight = await sendJson(clientB, 'put', '/api/profile', { weightKg: 68 })
+    assert.equal(inconsistentProfileWeight.status, 400)
+    assert.equal(inconsistentProfileWeight.body.error.code, 'INVALID_HEALTH_GOAL')
+    const unchangedProfile = await clientB.get('/api/profile').set('Origin', origin)
+    assert.equal(unchangedProfile.body.profile.weightKg, 75)
+    const restoreMaintain = await sendJson(clientB, 'put', '/api/settings/health-assessment', {
+      goalType: 'MAINTAIN', targetWeightKg: null,
+    })
+    assert.equal(restoreMaintain.status, 200)
+    const inconsistentTarget = await sendJson(clientB, 'put', '/api/settings/health-assessment', {
+      goalType: 'LOSE', targetWeightKg: 75,
+    })
+    assert.equal(inconsistentTarget.status, 400)
+    assert.equal(inconsistentTarget.body.error.code, 'INVALID_HEALTH_GOAL')
     for (let index = 0; index < 3; index += 1) {
       const created = await sendJson(clientB, 'post', '/api/meals', mealInput(index * 10))
       assert.equal(created.status, 201)
@@ -156,6 +210,12 @@ test('authenticated settings and recommendations persist safely per user', async
     assert.equal(savedList.body.recommendations.length, 1)
     const foreignSaved = await clientA.get('/api/recommendations/saved').set('Origin', origin)
     assert.deepEqual(foreignSaved.body.recommendations, [])
+
+    const safetyChange = await sendJson(clientB, 'put', '/api/settings/health-assessment', { relevantConditionStatus: 'YES' })
+    assert.equal(safetyChange.status, 200)
+    assert.equal(safetyChange.body.assessment.completion.personalizedRecommendationsAllowed, false)
+    const hiddenSavedPersonalized = await clientB.get('/api/recommendations/saved').set('Origin', origin)
+    assert.equal(hiddenSavedPersonalized.body.recommendations.some((item: { id: string }) => item.id === recommendationId), false)
 
     const prefs = await sendJson(clientB, 'put', '/api/settings', { foodPreferences: { allergies: ['legumes'] } })
     assert.equal(prefs.status, 200)
